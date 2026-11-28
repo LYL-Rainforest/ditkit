@@ -238,12 +238,32 @@ struct TransferView: View {
     // MARK: - 进度
 
     private var progressSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ProgressView(value: Double(controller.progress.filesDone),
-                         total: Double(max(1, controller.progress.filesTotal)))
-            Text("\(controller.progress.phase) · \(controller.progress.filesDone)/\(controller.progress.filesTotal) · \(controller.progress.currentFile)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                ProgressView(value: Double(controller.progress.filesDone),
+                             total: Double(max(1, controller.progress.filesTotal)))
+                Text("\(controller.progress.filesDone)/\(controller.progress.filesTotal) 个文件")
+                    .font(.caption).foregroundStyle(.secondary).frame(width: 86, alignment: .trailing)
+            }
+            // 字节进度：大文件内也随块回调平滑推进（无总量时退化为文件进度）。
+            ProgressView(value: Double(controller.progress.bytesDone),
+                         total: Double(max(1, controller.progress.bytesTotal)))
+            HStack(spacing: 12) {
+                Label(controller.progress.phase, systemImage: "arrow.right.circle")
+                Spacer(minLength: 4)
+                Label("已用 \(TransferTimeFormat.duration(controller.progress.elapsedSeconds))",
+                      systemImage: "clock")
+                Label("剩余 \(TransferTimeFormat.duration(controller.progress.remainingSeconds))",
+                      systemImage: "hourglass")
+                Label(IOFormat.speed(controller.progress.speedBytesPerSec),
+                      systemImage: "speedometer")
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            Text(controller.progress.currentFile)
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
                 .lineLimit(1)
         }
     }

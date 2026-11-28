@@ -28,7 +28,7 @@ final class MHLReaderTests: XCTestCase {
                 .init(path: "c.txt", algorithm: "sha1", hashValue: "abc123"),
                 .init(path: "missing.txt", algorithm: "xxh128", hashValue: "00"),
             ],
-            process: "transfer", directory: tmp, filePrefix: "DitKit_查看器测试",
+            process: "transfer", root: tmp,
             startedAt: Date(), finishedAt: Date()
         )
         try "WORLD".write(to: b, atomically: true, encoding: .utf8)
@@ -68,8 +68,8 @@ final class MHLReaderTests: XCTestCase {
             entries.append(.init(path: name, size: size, algorithm: "xxh128", hashValue: hash))
         }
         let url = try MHLReport.write(
-            entries: entries, process: "transfer", directory: tmp,
-            filePrefix: "DitKit_校验停止测试", startedAt: Date(), finishedAt: Date()
+            entries: entries, process: "transfer", root: tmp,
+            startedAt: Date(), finishedAt: Date()
         )
         let document = try MHLReader.read(url)
         let control = RunControl()
@@ -94,21 +94,29 @@ final class MHLReaderTests: XCTestCase {
         try "hello".write(to: file, atomically: true, encoding: .utf8)
         let (hash, size) = try await FileHasher.hash(fileAt: file, algorithm: .xxHash128)
 
-        let url = try MHLReport.write(
-            entries: [.init(path: "a.txt", size: size, algorithm: "xxh128", hashValue: hash)],
-            process: "transfer", directory: tmp, filePrefix: "DitKit_完整明细读取",
-            startedAt: Date(), finishedAt: Date(),
-            detail: MHLReportDetail(
-                meta: ["模式：同步"],
-                summary: ["复制 1 · 删除 1 · 失败 1"],
-                records: [
-                    .init(action: "复制", path: "a.txt", size: size, algorithm: "xxh128",
-                          sourceHash: hash, targetHash: hash, verify: "一致"),
-                    .init(action: "删除", path: "gone.txt", verify: "—", note: "目标多余文件，已删除"),
-                    .init(action: "失败", path: "bad.txt", verify: "不一致", note: "权限不足"),
-                ]
-            )
-        )
+        // 旧版报告：完整明细曾塞在 dk:report 扩展段里。新版不再这样写，
+        // 但查看器必须仍能读升级前生成的文件，所以这里手写一份旧格式做兼容性验证。
+        let url = tmp.appendingPathComponent("legacy.mhl")
+        let legacyXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <hashlist version="2.0" xmlns="urn:ASC:MHL:v2.0">
+          <creatorinfo><creationdate>2026-01-01T00:00:00+08:00</creationdate><hostname>test</hostname><tool version="0.4.0">DitKit</tool></creatorinfo>
+          <processinfo><process>transfer</process></processinfo>
+          <hashes>
+            <hash action="original"><path size="\(size)">a.txt</path><xxh128>\(hash)</xxh128></hash>
+          </hashes>
+          <dk:report xmlns:dk="urn:ditkit:report:v1">
+            <dk:meta><dk:line>模式：同步</dk:line></dk:meta>
+            <dk:summary><dk:line>复制 1 · 删除 1 · 失败 1</dk:line></dk:summary>
+            <dk:records>
+              <dk:record action="复制"><dk:path>a.txt</dk:path><dk:size>\(size)</dk:size><dk:algorithm>xxh128</dk:algorithm><dk:sourceHash>\(hash)</dk:sourceHash><dk:targetHash>\(hash)</dk:targetHash><dk:verify>一致</dk:verify></dk:record>
+              <dk:record action="删除"><dk:path>gone.txt</dk:path><dk:verify>—</dk:verify><dk:note>目标多余文件，已删除</dk:note></dk:record>
+              <dk:record action="失败"><dk:path>bad.txt</dk:path><dk:verify>不一致</dk:verify><dk:note>权限不足</dk:note></dk:record>
+            </dk:records>
+          </dk:report>
+        </hashlist>
+        """
+        try legacyXML.write(to: url, atomically: true, encoding: .utf8)
         let document = try MHLReader.read(url)
         XCTAssertEqual(document.detail?.meta, ["模式：同步"])
         XCTAssertEqual(document.detail?.summary, ["复制 1 · 删除 1 · 失败 1"])
@@ -138,22 +146,34 @@ final class MHLReaderTests: XCTestCase {
         defer { try? fm.removeItem(at: tmp) }
         try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
 
-        var entries: [MHLReport.Entry] = []
-        var records: [MHLReportDetail.Record] = []
+        // 同样手写旧格式：明细段里带「复制 / 跳过」两种操作，用于验证按操作筛选。
+        var entriesXML = ""
+        var recordsXML = ""
         for (index, name) in ["a.txt", "b.txt"].enumerated() {
             let file = tmp.appendingPathComponent(name)
             try name.write(to: file, atomically: true, encoding: .utf8)
             let (hash, size) = try await FileHasher.hash(fileAt: file, algorithm: .xxHash128)
-            entries.append(.init(path: name, size: size, algorithm: "xxh128", hashValue: hash))
-            records.append(.init(action: index == 0 ? "复制" : "跳过", path: name,
-                                 size: size, algorithm: "xxh128",
-                                 sourceHash: hash, targetHash: hash, verify: "一致"))
+            entriesXML += "\n    <hash action=\"original\"><path size=\"\(size)\">\(name)</path><xxh128>\(hash)</xxh128></hash>"
+            let action = index == 0 ? "复制" : "跳过"
+            recordsXML += "\n      <dk:record action=\"\(action)\"><dk:path>\(name)</dk:path><dk:size>\(size)</dk:size><dk:algorithm>xxh128</dk:algorithm><dk:sourceHash>\(hash)</dk:sourceHash><dk:targetHash>\(hash)</dk:targetHash><dk:verify>一致</dk:verify></dk:record>"
         }
-        let url = try MHLReport.write(
-            entries: entries, process: "transfer", directory: tmp,
-            filePrefix: "DitKit_筛选校验测试", startedAt: Date(), finishedAt: Date(),
-            detail: MHLReportDetail(meta: [], summary: [], records: records)
-        )
+        let url = tmp.appendingPathComponent("legacy.mhl")
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <hashlist version="2.0" xmlns="urn:ASC:MHL:v2.0">
+          <creatorinfo><creationdate>2026-01-01T00:00:00+08:00</creationdate><hostname>test</hostname><tool version="0.4.0">DitKit</tool></creatorinfo>
+          <processinfo><process>transfer</process></processinfo>
+          <hashes>\(entriesXML)
+          </hashes>
+          <dk:report xmlns:dk="urn:ditkit:report:v1">
+            <dk:meta></dk:meta>
+            <dk:summary></dk:summary>
+            <dk:records>\(recordsXML)
+            </dk:records>
+          </dk:report>
+        </hashlist>
+        """
+        try xml.write(to: url, atomically: true, encoding: .utf8)
         let document = try MHLReader.read(url)
         let initial = MHLVerifier.initialRows(document)
         XCTAssertEqual(initial.count, 2)
@@ -209,7 +229,7 @@ final class MHLReaderTests: XCTestCase {
         let url = try MHLReport.write(
             entries: [.init(path: "../" + outside.lastPathComponent, size: size,
                             algorithm: "xxh128", hashValue: hash)],
-            process: "transfer", directory: tmp, filePrefix: "DitKit_穿越测试",
+            process: "transfer", root: tmp,
             startedAt: Date(), finishedAt: Date()
         )
         let document = try MHLReader.read(url)

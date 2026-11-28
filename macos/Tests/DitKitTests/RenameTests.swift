@@ -192,10 +192,13 @@ final class RenameTests: XCTestCase {
             items: [item], startedAt: Date(), finishedAt: Date(),
             placement: ReportPlacement(writeAlongside: false, customDirectory: custom.path)
         )
-        XCTAssertEqual(urls.count, 2, "一组 MHL + PDF")
+        XCTAssertEqual(urls.count, 2, "一组 manifest + PDF")
+        let customPrefix = custom.standardizedFileURL.resolvingSymlinksInPath().path + "/"
         for url in urls {
-            XCTAssertEqual(url.deletingLastPathComponent().standardizedFileURL.path,
-                           custom.standardizedFileURL.path)
+            // 自定义目录下按来源建子目录，再在里面放 ascmhl/。
+            XCTAssertEqual(url.deletingLastPathComponent().lastPathComponent, "ascmhl")
+            XCTAssertTrue(url.resolvingSymlinksInPath().path.hasPrefix(customPrefix),
+                          "报告应写在自定义目录内: \(url.path)")
             XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
         }
     }
@@ -210,14 +213,18 @@ final class RenameTests: XCTestCase {
             placement: ReportPlacement(writeAlongside: true, customDirectory: custom.path)
         )
         XCTAssertEqual(urls.count, 4)
-        let inRoot = urls.filter {
-            $0.deletingLastPathComponent().standardizedFileURL.path == root.standardizedFileURL.path
+        let rootPrefix = root.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+        let customPrefix = custom.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+        func isUnder(_ url: URL, _ prefix: String) -> Bool {
+            url.resolvingSymlinksInPath().path.hasPrefix(prefix)
         }
-        let inCustom = urls.filter {
-            $0.deletingLastPathComponent().standardizedFileURL.path == custom.standardizedFileURL.path
-        }
+        // custom 位于 root 内，root 侧要先排除 custom 前缀，否则会重复计数。
+        let inRoot = urls.filter { isUnder($0, rootPrefix) && !isUnder($0, customPrefix) }
         XCTAssertEqual(inRoot.count, 2)
-        XCTAssertEqual(inCustom.count, 2)
+        XCTAssertEqual(urls.filter { isUnder($0, customPrefix) }.count, 2)
+        for url in urls {
+            XCTAssertEqual(url.deletingLastPathComponent().lastPathComponent, "ascmhl")
+        }
     }
 
     // MARK: - EXIF 字典解析（注入 ImageIO 写入端无法生成的子秒字段）

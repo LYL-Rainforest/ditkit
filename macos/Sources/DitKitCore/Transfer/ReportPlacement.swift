@@ -2,8 +2,9 @@ import Foundation
 
 /// 报告文件的存放位置。两个开关独立：可只选同目录、只选自定义目录、两者都选，或都不选。
 ///
-/// - **同目录**：传输=每个目标目录根；重命名=每个发生改动的目录根（现有默认行为）。
-/// - **自定义目录**：所有报告平铺到同一目录；文件名追加来源目录标识，避免多个目标/目录互相覆盖。
+/// - **同目录**：传输=每个目标目录根；重命名=每个发生改动的目录根（默认行为）。
+/// - **自定义目录**：按来源目录标识各建子目录，每个子目录里再放 `ascmhl/`。
+///   ASC MHL 的 history 目录名固定为 `ascmhl`，多个目标平铺到同一层会互相污染，所以必须分目录。
 /// - **都不选**：不生成任何报告文件（界面仍显示统计结果）。
 public struct ReportPlacement: Sendable, Equatable {
     /// 是否写到报告的自然归属目录（目标根 / 被改动目录）。
@@ -35,28 +36,14 @@ public struct ReportPlacement: Sendable, Equatable {
     /// 是否要生成报告文件。
     public var producesReports: Bool { writeAlongside || customURL != nil }
 
-    /// 一个实际写入位置：目录 + 该处使用的文件名前缀。
-    public struct Output: Sendable, Equatable {
-        public let directory: URL
-        public let filePrefix: String
-        public init(directory: URL, filePrefix: String) {
-            self.directory = directory
-            self.filePrefix = filePrefix
-        }
-    }
-
-    /// 为一个「自然归属目录」计算所有写入位置。
+    /// 为一个「自然归属目录」计算所有报告根；每个根下都会有 `ascmhl/`。
     /// - parameter natural: 报告默认归属目录（传输=目标根，重命名=被改动目录）。
-    /// - parameter basePrefix: 基础文件名前缀（不含来源标识）。
-    /// - returns: 同目录直接用基础前缀（保持旧文件名与清理规则）；自定义目录追加来源目录标识以区分平铺文件。
-    public func outputs(natural: URL, basePrefix: String) -> [Output] {
-        var result: [Output] = []
-        if writeAlongside {
-            result.append(Output(directory: natural, filePrefix: basePrefix))
-        }
+    /// - returns: 同目录就是目标根；自定义目录按来源标识建子目录作根，多个目标/目录不会混进同一个 history。
+    public func roots(natural: URL) -> [URL] {
+        var result: [URL] = []
+        if writeAlongside { result.append(natural) }
         if let custom = customURL {
-            let tagged = basePrefix + "__" + Self.sourceToken(for: natural)
-            result.append(Output(directory: custom, filePrefix: tagged))
+            result.append(custom.appendingPathComponent(Self.sourceToken(for: natural), isDirectory: true))
         }
         return result
     }

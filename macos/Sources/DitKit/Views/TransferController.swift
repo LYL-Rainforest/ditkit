@@ -283,7 +283,9 @@ final class TransferController {
         progress.phase = res.stopped ? "已停止" : "完成"
         let reportsEnabled = config.reportPlacement.producesReports
         let reportNote = reportsEnabled
-            ? (res.reportURLs.first.map { "报告：\($0.lastPathComponent)" } ?? "")
+            ? (res.reportURLs.first.map {
+                "报告：\($0.deletingLastPathComponent().lastPathComponent)/\($0.lastPathComponent)"
+            } ?? "")
             : ""
         let reportErrorNote = reportsEnabled && !res.reportErrors.isEmpty
             ? "　⚠️ 报告写入失败：\(res.reportErrors.joined(separator: "；"))"

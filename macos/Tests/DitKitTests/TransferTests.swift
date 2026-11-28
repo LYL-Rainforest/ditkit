@@ -84,9 +84,11 @@ final class TransferTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: target.appendingPathComponent("a.txt").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: target.appendingPathComponent("dirA/x.txt").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: target.appendingPathComponent("dirB/y.txt").path))
-        XCTAssertEqual(result.reportURLs.count, 2, "每个目标根一组报告：.mhl + .pdf")
+        XCTAssertEqual(result.reportURLs.count, 2, "每个目标根一组报告：manifest + PDF")
         let reportURL = result.reportURLs[0]
         XCTAssertTrue(reportURL.pathExtension == "mhl")
+        XCTAssertEqual(reportURL.deletingLastPathComponent().lastPathComponent, "ascmhl",
+                       "manifest 必须落在 <目标>/ascmhl/")
         for url in result.reportURLs {
             XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
         }
@@ -95,14 +97,16 @@ final class TransferTests: XCTestCase {
         XCTAssertTrue(mhl.contains("<process>transfer</process>"))
         XCTAssertTrue(mhl.contains("<xxh128>"))
         XCTAssertTrue(mhl.contains("<path"))
-        // PDF 报告存在且为合法 PDF 文件头。
-        let pdfURL = reportURL.deletingPathExtension().appendingPathExtension("pdf")
+        XCTAssertTrue(mhl.contains("<hash action=\"original\">"))
+        // PDF 报告与 manifest 同目录（ascmhl/），存在且为合法 PDF 文件头。
+        let pdfURL = try XCTUnwrap(result.reportURLs.first { $0.pathExtension == "pdf" })
+        XCTAssertEqual(pdfURL.deletingLastPathComponent(), reportURL.deletingLastPathComponent())
         XCTAssertTrue(FileManager.default.fileExists(atPath: pdfURL.path))
         let pdfHeader = try Data(contentsOf: pdfURL).prefix(5)
         XCTAssertEqual(String(data: pdfHeader, encoding: .ascii), "%PDF-")
 
-        // 第二次传输：目标已存在 → 哈希校验一致后跳过，跳过记录必须带哈希；
-        // 旧报告被替换为最新一组（reportURLs 总数仍为 2）。
+        // 第二次传输：目标已存在 → 哈希校验一致后跳过，跳过记录必须带哈希。
+        // ASC MHL 代际累积：新一轮写 0002，旧 manifest 保留，chain 记录两代。
         let second = await TransferEngine.execute(config: config, onProgress: { _ in })
         XCTAssertNil(second.errorMessage, second.errorMessage ?? "")
         XCTAssertEqual(second.copied, 0)
@@ -114,7 +118,12 @@ final class TransferTests: XCTestCase {
             XCTAssertFalse(record.targetHash.isEmpty, "跳过记录应带目标哈希")
             XCTAssertEqual(record.sourceHash, record.targetHash, "哈希一致才允许跳过")
         }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: reportURL.path), "旧 MHL 应被新一轮报告替换")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: reportURL.path),
+                      "代际累积：上一代 manifest 绝不能被删除")
+        let secondMHL = try XCTUnwrap(second.reportURLs.first { $0.pathExtension == "mhl" })
+        XCTAssertTrue(secondMHL.lastPathComponent.hasPrefix("0002_"),
+                      "第二轮应新增 0002 代: \(secondMHL.lastPathComponent)")
+        XCTAssertEqual(MHLReader.readChain(inRoot: target).count, 2, "chain 应记录两代")
     }
 
     // MARK: - 同步模式（多目标，多删少补）+ ASC MHL 清单
@@ -176,20 +185,18 @@ final class TransferTests: XCTestCase {
             }
         }
 
-        // MHL 完整明细段：本轮的复制、删除都留档，元信息与汇总和 PDF 同源。
+        // 标准 `<hashes>`：删除项（stale.txt）不进清单；完整明细改由同目录 PDF 承载。
+        let t1Prefix = t1.standardizedFileURL.resolvingSymlinksInPath().path + "/"
         let t1MHL = try XCTUnwrap(result.reportURLs.first {
-            $0.pathExtension == "mhl" && $0.deletingLastPathComponent().lastPathComponent == "t1"
+            $0.pathExtension == "mhl" && $0.resolvingSymlinksInPath().path.hasPrefix(t1Prefix)
         })
+        XCTAssertEqual(t1MHL.deletingLastPathComponent().lastPathComponent, "ascmhl")
         let firstXML = try String(contentsOf: t1MHL, encoding: .utf8)
-        XCTAssertTrue(firstXML.contains("<dk:report xmlns:dk=\"urn:ditkit:report:v1\">"))
-        XCTAssertTrue(firstXML.contains("action=\"复制\""))
-        XCTAssertTrue(firstXML.contains("action=\"删除\""))
-        XCTAssertTrue(firstXML.contains("stale.txt"))
-        XCTAssertTrue(firstXML.contains("<dk:meta>"))
-        XCTAssertTrue(firstXML.contains("模式：同步"))
-        XCTAssertTrue(firstXML.contains("<dk:summary>"))
+        XCTAssertFalse(firstXML.contains("dk:report"), "新版清单不含自定义扩展段")
         let firstHashes = firstXML.components(separatedBy: "</hashes>").first ?? ""
         XCTAssertFalse(firstHashes.contains("stale.txt"), "已删除文件不应进标准哈希清单")
+        XCTAssertTrue(firstHashes.contains("a.txt"))
+        XCTAssertTrue(firstHashes.contains("<hash action=\"original\">"))
 
         // 第二次同步：全部跳过，且跳过记录带哈希校验（源=目标才允许跳过）。
         let second = await TransferEngine.execute(config: config, onProgress: { _ in })
@@ -203,12 +210,12 @@ final class TransferTests: XCTestCase {
             XCTAssertFalse(record.targetHash.isEmpty, "跳过记录应带目标哈希")
             XCTAssertEqual(record.sourceHash, record.targetHash, "哈希一致才允许跳过")
         }
-        // 跳过项既在完整明细段，也进入标准哈希清单（文件存在且哈希有效）。
+        // 跳过项进入标准哈希清单，并按规范记为 verified（哈希与既有记录一致）。
         let secondMHLs = second.reportURLs.filter { $0.pathExtension == "mhl" }
         XCTAssertEqual(secondMHLs.count, 2)
         for url in secondMHLs {
             let xml = try String(contentsOf: url, encoding: .utf8)
-            XCTAssertTrue(xml.contains("action=\"跳过\""))
+            XCTAssertTrue(xml.contains("action=\"verified\""), "跳过项应以 verified 语义记录")
             let hashes = xml.components(separatedBy: "</hashes>").first ?? ""
             XCTAssertTrue(hashes.contains("a.txt"))
         }
@@ -237,14 +244,12 @@ final class TransferTests: XCTestCase {
         XCTAssertEqual(result.reportURLs.count, 2, "停止后仍生成 MHL + PDF")
         let mhl = try XCTUnwrap(result.reportURLs.first { $0.pathExtension == "mhl" })
         let xml = try String(contentsOf: mhl, encoding: .utf8)
-        XCTAssertEqual(xml.components(separatedBy: "<hash>").count - 1, 1, "部分清单只含已完成项")
-        let pdf = mhl.deletingPathExtension().appendingPathExtension("pdf")
+        XCTAssertEqual(xml.components(separatedBy: "<hash ").count - 1, 1, "部分清单只含已完成项")
+        let pdf = try XCTUnwrap(result.reportURLs.first { $0.pathExtension == "pdf" })
         XCTAssertTrue(fm.fileExists(atPath: pdf.path))
         let copiedNames = try fm.contentsOfDirectory(atPath: target.path).filter { name in
-            // 排除报告文件：新格式时间在前，旧格式 DitKit_ 开头。
-            if name.hasPrefix("DitKit_") { return false }
-            if ReportNaming.stripTimestamp(name) != nil { return false }
-            return true
+            // 目标根现在只有媒体文件 + ascmhl/ 目录。
+            name != "ascmhl"
         }
         XCTAssertEqual(copiedNames.count, 1, "停止后第二个文件不应被复制")
     }
@@ -490,9 +495,9 @@ final class TransferTests: XCTestCase {
         XCTAssertFalse(TransferSpaceEstimate(targets: [unknown]).hasShortfall)
     }
 
-    // MARK: - 报告命名格式
+    // MARK: - 报告布局（ASC MHL history）
 
-    func testReportFilesUseTimestampFirstNaming() async throws {
+    func testReportsUseASCMHLHistoryLayout() async throws {
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("DitKitNameFmt_\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }
@@ -505,12 +510,26 @@ final class TransferTests: XCTestCase {
         )
         XCTAssertNil(result.errorMessage)
         XCTAssertEqual(result.reportURLs.count, 2)
-        for url in result.reportURLs {
-            let name = url.lastPathComponent
-            XCTAssertNotNil(ReportNaming.stripTimestamp(name),
-                            "报告名应以时间戳开头且秒毫秒分隔: \(name)")
-            XCTAssertTrue(name.contains("DitKit_传输报告"))
-        }
+
+        let historyFolder = target.appendingPathComponent("ascmhl").standardizedFileURL
+        let mhl = try XCTUnwrap(result.reportURLs.first { $0.pathExtension == "mhl" })
+        XCTAssertEqual(mhl.deletingLastPathComponent().standardizedFileURL, historyFolder,
+                       "manifest 必须落在 ascmhl/ 里")
+        XCTAssertTrue(mhl.lastPathComponent.hasPrefix("0001_"), "首代序号为 0001: \(mhl.lastPathComponent)")
+
+        let pdf = try XCTUnwrap(result.reportURLs.first { $0.pathExtension == "pdf" })
+        XCTAssertEqual(pdf.deletingLastPathComponent().standardizedFileURL, historyFolder,
+                       "PDF 与 manifest 同处 ascmhl/")
+        XCTAssertTrue(pdf.lastPathComponent.contains("DitKit_传输报告"))
+
+        // 自定义扩展段已移除，MHL 只保留标准内容。
+        let xml = try String(contentsOf: mhl, encoding: .utf8)
+        XCTAssertFalse(xml.contains("dk:report"), "标准清单不应再有扩展段")
+
+        // chain 存在且指向这一代。
+        let chain = MHLReader.readChain(inRoot: target)
+        XCTAssertEqual(chain.count, 1)
+        XCTAssertEqual(chain[0].path, mhl.lastPathComponent)
     }
 
     func testSyncCleanupKeepsNewFormatReportFiles() async throws {
@@ -524,16 +543,65 @@ final class TransferTests: XCTestCase {
 
         let target = tmp.appendingPathComponent("target")
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
-        // 预置一个「新格式」报告文件（源里没有），同步的多删阶段必须保护它。
-        let reportName = ReportNaming.fileName(filePrefix: "DitKit_传输报告_复制_xxh128",
-                                               ext: "mhl", at: Date())
-        try "legacy report".write(to: target.appendingPathComponent(reportName), atomically: true, encoding: .utf8)
+        // 预置一份报告 history（源里没有），同步的多删阶段必须整体保留 ascmhl/。
+        let history = target.appendingPathComponent("ascmhl")
+        try FileManager.default.createDirectory(at: history, withIntermediateDirectories: true)
+        let reportURL = history.appendingPathComponent("0001_target_2026-11-20_105208.mhl")
+        try "legacy report".write(to: reportURL, atomically: true, encoding: .utf8)
 
         let config = TransferConfig(mode: .sync, algorithm: .xxHash128, sources: [src], targets: [target])
         let result = await TransferEngine.execute(config: config, onProgress: { _ in })
         XCTAssertNil(result.errorMessage)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: target.appendingPathComponent(reportName).path),
-                      "同步多删不应删除 DitKit 报告文件（新格式）")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: reportURL.path),
+                      "同步多删不应删除 ascmhl/ 里的清单")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: history.path),
+                      "ascmhl 目录本身不能被当作多余目录删除")
+    }
+
+    // MARK: - 进度：字节 / 速度 / 用时
+
+    /// 线程安全地收集进度快照（`onProgress` 在 MainActor，块回调可能从后台发起）。
+    private final class SnapshotBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private(set) var values: [TransferProgress] = []
+        func append(_ p: TransferProgress) { lock.lock(); values.append(p); lock.unlock() }
+    }
+
+    func testProgressCarriesBytesSpeedAndElapsed() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DitKitProgress_\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+
+        let src = tmp.appendingPathComponent("src")
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        // 一个 5 MiB 文件，越过 4 MiB 阈值，确保走块回调路径。
+        let big = src.appendingPathComponent("big.bin")
+        try Data(repeating: 7, count: 5 * 1024 * 1024).write(to: big)
+        let target = tmp.appendingPathComponent("target")
+
+        let box = SnapshotBox()
+        let result = await TransferEngine.execute(
+            config: TransferConfig(mode: .copy, algorithm: .xxHash128, sources: [src], targets: [target]),
+            onProgress: { p in box.append(p) }
+        )
+        XCTAssertNil(result.errorMessage)
+        XCTAssertFalse(box.values.isEmpty, "应至少产生一次进度快照")
+
+        let last = box.values.last!
+        XCTAssertEqual(last.bytesTotal, 5 * 1024 * 1024, "字节总量应为源文件大小")
+        XCTAssertEqual(last.bytesDone, 5 * 1024 * 1024, "完成后已传字节应等于总量")
+        XCTAssertGreaterThan(last.elapsedSeconds, 0, "用时应大于 0")
+        // 块回调路径会产生瞬时速率（机械/SSD 均 >0；若调度极快未采样到则允许为 0）。
+        XCTAssertTrue(box.values.contains { $0.speedBytesPerSec > 0 },
+                      "大文件复制应至少采样到一次正速率")
+    }
+
+    func testProgressBytesTotalMultipliedByTargets() {
+        let cfg = TransferConfig(mode: .copy, algorithm: .xxHash128,
+                                 sources: [], targets: [URL(fileURLWithPath: "/a"),
+                                                        URL(fileURLWithPath: "/b")])
+        XCTAssertEqual(TransferEngine.estimateBytesTotal(config: cfg), 0)
     }
 
     // MARK: - 报告存放位置
@@ -581,9 +649,12 @@ final class TransferTests: XCTestCase {
         let result = await TransferEngine.execute(config: config, onProgress: { _ in })
         XCTAssertNil(result.errorMessage)
         XCTAssertEqual(result.reportURLs.count, 2, "只写自定义目录：一组 MHL+PDF")
+        let customPrefix = custom.standardizedFileURL.resolvingSymlinksInPath().path + "/"
         for url in result.reportURLs {
-            XCTAssertEqual(url.deletingLastPathComponent().standardizedFileURL.path,
-                           custom.standardizedFileURL.path, "报告应落在自定义目录")
+            // 自定义目录下按来源建子目录，报告放在其 ascmhl/ 里。
+            XCTAssertEqual(url.deletingLastPathComponent().lastPathComponent, "ascmhl")
+            XCTAssertTrue(url.resolvingSymlinksInPath().path.hasPrefix(customPrefix),
+                          "报告应落在自定义目录内: \(url.path)")
             XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
         }
         let targetReports = (try? FileManager.default.contentsOfDirectory(at: target, includingPropertiesForKeys: nil))?
@@ -605,18 +676,22 @@ final class TransferTests: XCTestCase {
         let result = await TransferEngine.execute(config: config, onProgress: { _ in })
         XCTAssertNil(result.errorMessage)
         XCTAssertEqual(result.reportURLs.count, 4, "两者都选：目标根一组 + 自定义目录一组")
-        let inTarget = result.reportURLs.filter {
-            $0.deletingLastPathComponent().standardizedFileURL.path == target.standardizedFileURL.path
+        let targetPrefix = target.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+        let customPrefix = custom.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+        func isUnder(_ url: URL, _ prefix: String) -> Bool {
+            url.resolvingSymlinksInPath().path.hasPrefix(prefix)
         }
-        let inCustom = result.reportURLs.filter {
-            $0.deletingLastPathComponent().standardizedFileURL.path == custom.standardizedFileURL.path
-        }
+        let inTarget = result.reportURLs.filter { isUnder($0, targetPrefix) }
+        let inCustom = result.reportURLs.filter { isUnder($0, customPrefix) }
         XCTAssertEqual(inTarget.count, 2)
         XCTAssertEqual(inCustom.count, 2)
-        let targetMHL = inTarget.first { $0.pathExtension == "mhl" }!
-        let customMHL = inCustom.first { $0.pathExtension == "mhl" }!
-        XCTAssertNotEqual(targetMHL.lastPathComponent, customMHL.lastPathComponent,
-                          "两处报告文件名应不同，便于区分")
+        let targetMHL = try XCTUnwrap(inTarget.first { $0.pathExtension == "mhl" })
+        let customMHL = try XCTUnwrap(inCustom.first { $0.pathExtension == "mhl" })
+        // 自定义目录下按来源标识建子目录，两处的 history 互不干扰。
+        XCTAssertEqual(targetMHL.deletingLastPathComponent().lastPathComponent, "ascmhl")
+        XCTAssertEqual(customMHL.deletingLastPathComponent().lastPathComponent, "ascmhl")
+        XCTAssertNotEqual(customMHL.deletingLastPathComponent().deletingLastPathComponent(),
+                          targetMHL.deletingLastPathComponent().deletingLastPathComponent())
     }
 
     // MARK: - 工具

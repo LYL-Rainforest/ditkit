@@ -13,21 +13,21 @@ final class MHLViewerPresenter {
     private var states: [NSWindow: MHLViewerState] = [:]
     private var closeObservers: [NSWindow: NSObjectProtocol] = [:]
 
-    /// 弹选择面板让用户挑任意 `.mhl` 文件（含历史报告），然后打开查看器。
+    /// 弹选择面板：可挑单个 `.mhl`，也可挑媒体目录（自动读其 `ascmhl/` 里最新一代）。
     func chooseAndOpen() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
-        panel.canChooseDirectories = false
+        panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = false
         panel.prompt = "查看"
-        panel.message = "选择 DitKit 生成的 ASC MHL 报告（.mhl）"
-        panel.allowedContentTypes = [UTType(filenameExtension: "mhl") ?? .xml]
+        panel.message = "选择 ASC MHL 报告（.mhl），或包含 ascmhl 文件夹的媒体目录"
+        panel.allowedContentTypes = [UTType(filenameExtension: "mhl") ?? .xml, .folder]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         open(url)
     }
 
-    /// 直接打开指定的 MHL 文件（也供结果区调用）。
+    /// 直接打开指定的 MHL 文件或媒体目录（也供结果区调用）。
     func open(_ url: URL) {
         // 清掉已关闭窗口的控制器与对应观察状态，避免长期持有 SwiftUI 视图。
         let closed = windowControllers.filter { $0.window?.isVisible == false }
@@ -41,7 +41,7 @@ final class MHLViewerPresenter {
         windowControllers.removeAll { $0.window?.isVisible == false }
 
         do {
-            let document = try MHLReader.read(url)
+            let document = try loadDocument(at: url)
             let state = MHLViewerState(document: document)
             let hosting = NSHostingController(rootView: MHLViewerView(state: state))
             let window = NSWindow(
@@ -49,7 +49,7 @@ final class MHLViewerPresenter {
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered, defer: false
             )
-            window.title = "MHL 报告 · \(url.lastPathComponent)"
+            window.title = "MHL 报告 · \(document.url.lastPathComponent)"
             window.contentViewController = hosting
             window.setFrameAutosaveName("DitKitMHLViewer")
             window.center()
@@ -77,5 +77,16 @@ final class MHLViewerPresenter {
             alert.addButton(withTitle: "好")
             alert.runModal()
         }
+    }
+
+    /// 文件 → 直接解析；目录 → 读其 `ascmhl/` 里最新一代（直接选 ascmhl 目录也可以）。
+    private func loadDocument(at url: URL) throws -> MHLDocument {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
+            throw MHLReaderError.noManifest
+        }
+        guard isDirectory.boolValue else { return try MHLReader.read(url) }
+        let root = MHLHistory.isHistoryFolder(url) ? url.deletingLastPathComponent() : url
+        return try MHLReader.readLatest(inRoot: root)
     }
 }

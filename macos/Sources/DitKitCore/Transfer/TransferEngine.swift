@@ -16,7 +16,7 @@ public enum TransferEngine {
     ///   ≥4 MiB 的大文件在块边界也能停止并保留断点，停止后只写已完成部分。
     public static func execute(
         config: TransferConfig,
-        onProgress: @MainActor (TransferProgress) -> Void,
+        onProgress: @escaping @MainActor (TransferProgress) -> Void,
         control: RunControl? = nil,
         spaceEstimate: TransferSpaceEstimate? = nil
     ) async -> TransferResult {
@@ -25,7 +25,8 @@ public enum TransferEngine {
         let space = spaceEstimate ?? estimateSpace(config: config)
 
         let targets = config.targets
-        let progress = ProgressAccumulator(total: estimateTotal(config: config))
+        let progress = ProgressAccumulator(total: estimateTotal(config: config),
+                                           bytesTotal: estimateBytesTotal(config: config))
         // 用引用容器承载已完成的记录：即使中途某个文件抛错，之前完成的项也不会丢失。
         let collected = RecordBox()
 
@@ -93,68 +94,44 @@ public enum TransferEngine {
                             size: record.size >= 0 ? record.size : nil,
                             lastModificationDate: mtime,
                             algorithm: record.algorithm,
-                            hashValue: record.sourceHash
+                            hashValue: record.sourceHash,
+                            // 跳过 = 目标已有相同内容，哈希与其既有记录一致。
+                            action: record.action == .skipped ? "verified" : "original"
                         )
                     }
-                let meta = transferMeta(mode: config.mode, algorithm: config.algorithm,
-                                        target: target, startedAt: started,
-                                        finishedAt: reportFinished, stopped: result.stopped,
-                                        space: space)
-                let summary = transferSummary(records: scoped, stopped: result.stopped)
-                let detail = MHLReportDetail(
-                    meta: meta, summary: summary,
-                    records: scoped.map { record in
-                        MHLReportDetail.Record(
-                            action: record.action.rawValue,
-                            path: record.relativePath,
-                            size: record.size >= 0 ? record.size : nil,
-                            algorithm: record.algorithm,
-                            sourceHash: record.sourceHash,
-                            targetHash: record.targetHash,
-                            verify: (record.action == .deleted || record.action == .partial)
-                                ? "—" : (record.verified ? "一致" : "不一致"),
-                            note: record.note,
-                            sourcePath: record.sourcePath.isEmpty ? nil : record.sourcePath,
-                            targetPath: record.targetPath.isEmpty ? nil : record.targetPath
-                        )
-                    }
-                )
-
-                // 同一份报告写到若干位置；同目录用原名，自定义目录平铺并带来源标识。
+                // 每个报告根下建 ascmhl/ 并追加一代；PDF 也放同一目录，供人直接阅读。
                 let basePrefix = "DitKit_传输报告_\(config.mode.rawValue)_\(config.algorithm.tag)"
-                for output in placement.outputs(natural: target, basePrefix: basePrefix) {
-                    try? ensureDir(output.directory)
-                    let mhlURL: URL
+                for root in placement.roots(natural: target) {
+                    let folder = MHLHistory.folder(inRoot: root)
+                    try? ensureDir(folder)
                     do {
-                        mhlURL = try MHLReport.write(
+                        let mhlURL = try MHLReport.write(
                             entries: entries,
                             process: "transfer",
-                            directory: output.directory,
-                            filePrefix: output.filePrefix,
+                            root: root,
                             startedAt: started,
-                            finishedAt: reportFinished,
-                            detail: detail
+                            finishedAt: reportFinished
                         )
+                        result.reportURLs.append(mhlURL)
                     } catch {
                         result.reportErrors.append(
-                            "\(output.directory.lastPathComponent) 的 MHL 报告写入失败：\(error.localizedDescription)"
+                            "\(root.lastPathComponent) 的 MHL 报告写入失败：\(error.localizedDescription)"
                         )
                         continue
                     }
-                    result.reportURLs.append(mhlURL)
 
-                    // 配套 PDF（与 MHL 同名、同目录），与 MHL 明细段同源。
+                    // 配套 PDF：与 manifest 同目录。PDF 不进 chain，同前缀旧文件清掉只留最新。
                     do {
                         let pdfURL = try writeTransferPDF(
                             records: scoped, mode: config.mode, algorithm: config.algorithm,
-                            target: target, mhlURL: mhlURL, startedAt: started,
-                            finishedAt: reportFinished, stopped: result.stopped,
-                            space: space
+                            target: target, folder: folder, basePrefix: basePrefix,
+                            startedAt: started, finishedAt: reportFinished,
+                            stopped: result.stopped, space: space
                         )
                         result.reportURLs.append(pdfURL)
                     } catch {
                         result.reportErrors.append(
-                            "\(output.directory.lastPathComponent) 的 PDF 报告写入失败：\(error.localizedDescription)"
+                            "\(root.lastPathComponent) 的 PDF 报告写入失败：\(error.localizedDescription)"
                         )
                     }
                 }
@@ -169,19 +146,23 @@ public enum TransferEngine {
 
     // MARK: - PDF 报告
 
-    /// 为单个目标目录生成 PDF 报告（与 `.mhl` 同名，扩展名 `.pdf`）。
+    /// 为单个目标目录生成 PDF 报告，写进 ascmhl 目录（与 manifest 同处）。
     private static func writeTransferPDF(
         records: [TransferRecord],
         mode: TransferMode,
         algorithm: HashAlgorithm,
         target: URL,
-        mhlURL: URL,
+        folder: URL,
+        basePrefix: String,
         startedAt: Date,
         finishedAt: Date,
         stopped: Bool = false,
         space: TransferSpaceEstimate? = nil
     ) throws -> URL {
-        let pdfURL = mhlURL.deletingPathExtension().appendingPathExtension("pdf")
+        let name = ReportNaming.fileName(filePrefix: basePrefix, ext: "pdf", at: finishedAt)
+        let pdfURL = folder.appendingPathComponent(name)
+        // PDF 不参与 chain，只保留最新一份，避免每代堆一张表。
+        MHLHistory.cleanOldReports(in: folder, filePrefix: basePrefix, ext: "pdf", except: pdfURL)
         let columns: [PDFReport.Column] = [
             .init(name: "操作", width: 48),
             .init(name: "相对路径", width: 0),
@@ -297,12 +278,18 @@ public enum TransferEngine {
         targets: [URL],
         algorithm: HashAlgorithm,
         progress: ProgressAccumulator,
-        onProgress: @MainActor (TransferProgress) -> Void,
+        onProgress: @escaping @MainActor (TransferProgress) -> Void,
         control: RunControl?,
         collected: RecordBox
     ) async throws {
         let entries = expandSources(sources)
         let fm = FileManager.default
+        // 大文件每 4 MiB 块回调：后台线程更新字节与速率，节流后切主线程刷 UI。
+        let emitBlock: FileCopier.ByteProgress = { written in
+            if let snap = progress.noteBlock(written, phase: "复制中") {
+                Task { @MainActor in onProgress(snap) }
+            }
+        }
 
         targetLoop: for target in targets {
             guard await shouldContinue(control) else { break targetLoop }
@@ -331,7 +318,8 @@ public enum TransferEngine {
                             sourceHash: sourceHash, targetHash: targetHash, verified: true,
                             note: "目标已存在，哈希校验一致，跳过"
                         ))
-                        progress.done(current: entry.rel)
+                        progress.done(current: entry.rel,
+                                      fileBytes: FileCopier.fileSize(entry.url), isTransfer: false)
                         await onProgress(progress.snapshot(phase: "复制中"))
                         continue
                     }
@@ -346,7 +334,8 @@ public enum TransferEngine {
 
                 let outcome = try await FileCopier.copyAndHashSourceWithResume(
                     entry.url, to: targetURL, algorithm: algorithm,
-                    knownSourceHash: comparedSourceHash, control: control
+                    knownSourceHash: comparedSourceHash, control: control,
+                    onBlock: emitBlock
                 )
                 guard outcome.completed else {
                     collected.records.append(.init(
@@ -374,7 +363,9 @@ public enum TransferEngine {
                         ? (outcome.resumed ? "从断点续传，校验一致" : "")
                         : "校验失败：源与目标哈希不一致"
                 ))
-                progress.done(current: entry.rel)
+                // 小文件没有块回调，在文件边界按自身大小采样一次；大文件已由块回调采样。
+                progress.done(current: entry.rel, fileBytes: size,
+                              isTransfer: size < FileCopier.smallThreshold)
                 await onProgress(progress.snapshot(phase: "复制中"))
             }
         }
@@ -387,11 +378,16 @@ public enum TransferEngine {
         targets: [URL],
         algorithm: HashAlgorithm,
         progress: ProgressAccumulator,
-        onProgress: @MainActor (TransferProgress) -> Void,
+        onProgress: @escaping @MainActor (TransferProgress) -> Void,
         control: RunControl?,
         collected: RecordBox
     ) async throws {
         let fm = FileManager.default
+        let emitBlock: FileCopier.ByteProgress = { written in
+            if let snap = progress.noteBlock(written, phase: "同步中") {
+                Task { @MainActor in onProgress(snap) }
+            }
+        }
 
         // 1) 遍历源，得到全部文件/目录的相对路径（对所有目标共用）。
         let sourceAll = walkAll(in: source, base: source)      // [(rel, url, isDir)]
@@ -427,7 +423,8 @@ public enum TransferEngine {
                             sourceHash: sourceHash, targetHash: targetHash, verified: true,
                             note: "目标已存在，哈希校验一致，跳过"
                         ))
-                        progress.done(current: item.rel)
+                        progress.done(current: item.rel,
+                                      fileBytes: FileCopier.fileSize(item.url), isTransfer: false)
                         await onProgress(progress.snapshot(phase: "同步中"))
                         continue
                     }
@@ -440,7 +437,8 @@ public enum TransferEngine {
                 }
                 let outcome = try await FileCopier.copyAndHashSourceWithResume(
                     item.url, to: targetURL, algorithm: algorithm,
-                    knownSourceHash: comparedSourceHash, control: control
+                    knownSourceHash: comparedSourceHash, control: control,
+                    onBlock: emitBlock
                 )
                 guard outcome.completed else {
                     collected.records.append(.init(
@@ -468,7 +466,8 @@ public enum TransferEngine {
                         ? (outcome.resumed ? "从断点续传，校验一致" : "")
                         : "校验失败：源与目标哈希不一致"
                 ))
-                progress.done(current: item.rel)
+                progress.done(current: item.rel, fileBytes: size,
+                              isTransfer: size < FileCopier.smallThreshold)
                 await onProgress(progress.snapshot(phase: "同步中"))
             }
 
@@ -540,6 +539,8 @@ public enum TransferEngine {
             if isSymlink { continue }
             let rel = relativePath(of: child, relativeToBasePath: basePath)
             if isDir {
+                // 报告 history 不随媒体同步：既不拷贝上一手的 ascmhl/，也不把它算进目标比对。
+                if child.lastPathComponent.lowercased() == MHLHistory.folderName { continue }
                 result.append(contentsOf: walkFiles(in: child, basePath: basePath))
             } else {
                 result.append((rel, child))
@@ -567,6 +568,8 @@ public enum TransferEngine {
             if isSymlink { continue }
             let rel = relativePath(of: child, relativeToBasePath: basePath)
             if isDir {
+                // ascmhl/ 属于报告体系而非媒体内容：不列为条目、不递归、更不会被当作多余目录删除。
+                if child.lastPathComponent.lowercased() == MHLHistory.folderName { continue }
                 result.append((rel, child, true))
                 result.append(contentsOf: walkAll(in: child, basePath: basePath))
             } else {
@@ -674,6 +677,24 @@ public enum TransferEngine {
             return max(1, walkFiles(in: source, base: source).count * config.targets.count)
         }
     }
+
+    /// 预估本次任务要传输的总字节，用于字节进度条与剩余时间。
+    /// - copy：每个目标都要收全部源文件，故按源文件字节 × 目标数。
+    /// - sync：复用每个目标的空间估算（已扣除跳过与同大小情况）。
+    static func estimateBytesTotal(config: TransferConfig) -> Int64 {
+        switch config.mode {
+        case .copy:
+            let perTarget = expandSources(config.sources).reduce(Int64(0)) {
+                $0 + max(0, FileCopier.fileSize($1.url))
+            }
+            return perTarget * Int64(max(1, config.targets.count))
+        case .sync:
+            guard config.sources.first != nil else { return 0 }
+            return config.targets.reduce(Int64(0)) {
+                $0 + max(0, estimateRequiredBytes(config: config, target: $1))
+            }
+        }
+    }
 }
 
 /// 已完成记录的引用容器。用 class 而非 inout 数组，是因为 `async` 函数不能跨 `await` 持有 `inout`；
@@ -683,30 +704,74 @@ private final class RecordBox {
 }
 
 /// 进度累加器：在传输引擎内部累积计数，按需生成 `TransferProgress` 快照。
-private final class ProgressAccumulator {
-    var doneCount: Int
-    let total: Int
-    var current: String
+/// 块回调来自后台线程、`snapshot` 来自主 Actor，故所有状态用锁保护。
+private final class ProgressAccumulator: @unchecked Sendable {
+    private let lock = NSLock()
+    private let total: Int
+    private let bytesTotal: Int64
+    private let startedAt = Date()
+    private var doneCount = 0
+    private var current = ""
+    /// 已完成文件累计字节（含跳过的文件，用于推进进度）。
+    private var completedBytes: Int64 = 0
+    /// 当前文件已写字节，来自 `FileCopier` 的 4 MiB 块回调。
+    private var currentWritten: Int64 = 0
+    private var sampler = RateSampler(window: 5)
+    /// 块刷新节流：距上次发射不足 0.15 秒时不产生快照，避免大文件高频刷主线程。
+    private var lastEmit = Date.distantPast
 
-    init(total: Int) {
-        self.doneCount = 0
+    init(total: Int, bytesTotal: Int64) {
         self.total = total
-        self.current = ""
+        self.bytesTotal = bytesTotal
     }
 
-    func done(current: String) {
+    /// 文件边界结算。
+    /// - parameter fileBytes: 该文件贡献的传输字节；跳过项也计入以推进进度，删除项传 0。
+    /// - parameter isTransfer: 是否为真实读写（跳过/删除为 false，不参与瞬时速率采样，
+    ///   否则跳过一个大文件会被采样成「瞬间传输数 GiB」而让速率虚高）。
+    func done(current: String, fileBytes: Int64 = 0, isTransfer: Bool = true) {
+        lock.lock(); defer { lock.unlock() }
         doneCount += 1
+        completedBytes += max(0, fileBytes)
+        currentWritten = 0
         self.current = current
+        if isTransfer, fileBytes > 0 { _ = sampler.add(completedBytes, at: Date()) }
+        lastEmit = Date()
+    }
+
+    /// 大文件块回调（后台线程）：更新当前文件已写字节并采样。
+    /// - returns: 节流允许时返回快照供 UI 刷新；节流期内返回 nil。
+    func noteBlock(_ written: Int64, phase: String) -> TransferProgress? {
+        lock.lock(); defer { lock.unlock() }
+        currentWritten = max(0, written)
+        let now = Date()
+        _ = sampler.add(completedBytes + currentWritten, at: now)
+        guard now.timeIntervalSince(lastEmit) >= 0.15 else { return nil }
+        lastEmit = now
+        return makeSnapshot(phase: phase, now: now)
     }
 
     func snapshot(phase: String) -> TransferProgress {
+        lock.lock(); defer { lock.unlock() }
+        return makeSnapshot(phase: phase, now: Date())
+    }
+
+    private func makeSnapshot(phase: String, now: Date) -> TransferProgress {
         // 同步模式的删除项也计入 done，可能超过按源文件估算的 total；UI 进度不能超过 100%。
         let shownDone = min(doneCount, total)
         let shownTotal = max(total, doneCount)
+        let rawDone = completedBytes + currentWritten
+        let shownBytesDone = min(rawDone, max(bytesTotal, rawDone))
+        let shownBytesTotal = max(bytesTotal, rawDone)
+        let speed = sampler.rate(at: now)
+        let remaining: TimeInterval? = (speed > 0 && shownBytesTotal > shownBytesDone)
+            ? Double(shownBytesTotal - shownBytesDone) / speed : nil
         return TransferProgress(
             filesDone: shownDone, filesTotal: shownTotal,
             currentFile: (current as NSString).lastPathComponent,
-            bytesDone: 0, bytesTotal: 0, phase: phase
+            bytesDone: shownBytesDone, bytesTotal: shownBytesTotal, phase: phase,
+            elapsedSeconds: now.timeIntervalSince(startedAt),
+            speedBytesPerSec: speed, remainingSeconds: remaining
         )
     }
 }

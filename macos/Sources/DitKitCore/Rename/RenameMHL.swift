@@ -39,7 +39,6 @@ public enum RenameMHL {
 
             var entries: [MHLReport.Entry] = []
             var pdfRows: [PDFReport.Row] = []
-            var detailRecords: [MHLReportDetail.Record] = []
             for item in group {
                 if onlyCompleted && item.state == .pending { continue }
                 let fileURL = item.directory.appendingPathComponent(item.proposedName)
@@ -92,29 +91,9 @@ public enum RenameMHL {
                     [actionLabel, item.originalName, item.proposedName, hash],
                     color: rowColor
                 ))
-
-                // 完整明细段：失败/跳过等也要留档（PDF 有，MHL 也要有）。
-                var previous: String?
-                if case .renamed = item.state { previous = item.originalName }
-                var note = ""
-                if case .skipped(let why) = item.state { note = why }
-                if case .failed(let why) = item.state { note = why }
-                detailRecords.append(MHLReportDetail.Record(
-                    action: actionLabel,
-                    path: item.proposedName,
-                    previousPath: previous,
-                    size: exists ? FileCopier.fileSize(fileURL) : nil,
-                    algorithm: exists ? "xxh128" : "",
-                    sourceHash: hash == "—" ? "" : hash,
-                    verify: exists ? "一致" : "—",
-                    note: note,
-                    sourcePath: item.url.path,
-                    targetPath: fileURL.path
-                ))
             }
             if pdfRows.isEmpty {
                 pdfRows.append(.init(["已停止", "—", "本次没有已完成的文件", "—"], color: .muted))
-                detailRecords.append(.init(action: "已停止", path: "—", note: "本次没有已完成的文件"))
             }
 
             // 元信息与汇总：MHL 明细段与 PDF 共用，保证两份报告信息一致。
@@ -134,35 +113,28 @@ public enum RenameMHL {
                 let pending = group.filter { $0.state == .pending }.count
                 summary.append("未处理 \(pending) 项（保留原文件名）")
             }
-            let detail = MHLReportDetail(meta: meta, summary: summary, records: detailRecords)
-
-            // 同一组报告写到所选位置；同目录用原名，自定义目录平铺并带来源标识。
-            for output in placement.outputs(natural: dirURL, basePrefix: "DitKit_重命名报告") {
-                try? fm.createDirectory(at: output.directory, withIntermediateDirectories: true)
+            // 每个报告根下建 ascmhl/ 并追加一代；PDF 放同一目录，只保留最新一份。
+            for root in placement.roots(natural: dirURL) {
+                let folder = MHLHistory.folder(inRoot: root)
+                try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
 
                 // MHL 清单（无有效条目时跳过；停止场景仍写空清单，便于留档）。
-                var mhlURL: URL?
                 if !entries.isEmpty || allowEmpty {
-                    mhlURL = try MHLReport.write(
+                    let mhlURL = try MHLReport.write(
                         entries: entries,
                         process: "in-place",
-                        directory: output.directory,
-                        filePrefix: output.filePrefix,
+                        root: root,
                         startedAt: startedAt,
-                        finishedAt: finishedAt,
-                        detail: detail
+                        finishedAt: finishedAt
                     )
-                    if let url = mhlURL { urls.append(url) }
+                    urls.append(mhlURL)
                 }
 
-                // PDF 明细表：文件名与 MHL 同名（或独立时间戳名）。
-                let pdfURL: URL
-                if let mhlURL {
-                    pdfURL = mhlURL.deletingPathExtension().appendingPathExtension("pdf")
-                } else {
-                    let name = ReportNaming.fileName(filePrefix: output.filePrefix, ext: "pdf", at: finishedAt)
-                    pdfURL = output.directory.appendingPathComponent(name)
-                }
+                // PDF 明细表：不进 chain，同前缀旧文件清掉，只留最新。
+                let pdfName = ReportNaming.fileName(filePrefix: "DitKit_重命名报告", ext: "pdf", at: finishedAt)
+                let pdfURL = folder.appendingPathComponent(pdfName)
+                MHLHistory.cleanOldReports(in: folder, filePrefix: "DitKit_重命名报告",
+                                           ext: "pdf", except: pdfURL)
                 try PDFReport.write(
                     title: "DitKit 重命名报告",
                     meta: meta,

@@ -7,7 +7,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD="$ROOT/build"
 APP="$BUILD/DitKit.app"
-VERSION="0.3.1"  # 仅备注；DMG 文件名不带版本号
+VERSION="0.4.0"  # 仅备注；DMG 文件名不带版本号
 VOLNAME="DitKit"
 DMG="$BUILD/DitKit.dmg"
 PYLIB="$BUILD/py"
@@ -64,7 +64,8 @@ else
     echo "    警告：缺少 .DS_Store" >&2
 fi
 hdiutil detach "$CHECK" > /dev/null
-rmdir "$CHECK"
+# 挂载点清理受系统权限影响（沙箱/占用），失败不应让已经校验通过的构建整体失败。
+rmdir "$CHECK" 2>/dev/null || true
 
 echo "==> [5/5] 产物与清理"
 ls -lh "$DMG"

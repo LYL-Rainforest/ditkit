@@ -1,9 +1,9 @@
 import Foundation
 
-/// 完整报告明细：与 PDF 同源的信息，写入 `.mhl` 的 `dk:report` 扩展段。
+/// 旧版报告里的完整明细段（`dk:report` 扩展命名空间）。
 ///
-/// `hashes` 只能收录存在且有哈希的文件，因此跳过/删除/失败等操作由这里完整留档；
-/// 查看器优先按 `records` 展示全部行，删除/失败行不参与哈希校验。
+/// 新版只把标准内容写进 `.mhl`，完整明细改由同目录的 PDF 承载；
+/// 这个类型仅保留用于**读取历史报告**，保证升级前生成的文件仍能在查看器里完整展示。
 public struct MHLReportDetail: Sendable {
     public struct Record: Identifiable, Sendable {
         /// 操作名：复制 / 更新 / 跳过 / 删除 / 失败 / 已重命名 / 无需改动 / 待处理。
@@ -73,13 +73,13 @@ public struct MHLReportDetail: Sendable {
 ///   <creatorinfo>
 ///     <creationdate>ISO8601</creationdate>
 ///     <hostname>…</hostname>
-///     <tool version="0.3.1">DitKit</tool>
+///     <tool version="0.4.0">DitKit</tool>
 ///   </creatorinfo>
 ///   <processinfo>
 ///     <process>transfer|in-place|flatten</process>
 ///   </processinfo>
 ///   <hashes>
-///     <hash>
+///     <hash action="original|verified|failed">
 ///       <path size="…" lastmodificationdate="ISO8601">相对路径</path>
 ///       <xxh128>64 位十六进制（大端）</xxh128>
 ///       <previousPath>原路径（可选，重命名场景）</previousPath>
@@ -91,12 +91,12 @@ public struct MHLReportDetail: Sendable {
 /// 哈希值要求（规范 Appendix D）：XXH128 大端、seed 0，与 `xxhsum -H2` 输出一致；
 /// MD5 为常规 32 位十六进制——与 DitKit 现有哈希输出格式完全兼容。
 ///
-/// `<hashes>` 严格保持官方规范（每条对应一个存在、可校验哈希的文件）；
-/// 报告的全部信息（含跳过/删除/失败等没有有效目标文件的操作）放在独立命名空间
-/// 的 `dk:report` 明细段里，第三方工具按 `<hashes>` 解析不受影响，DitKit 查看器可读完整记录。
+/// 文件落在 `<root>/ascmhl/` 里，代际只增不改（详见 `MHLHistory`）；
+/// `<path>` 相对 **root**（ascmhl 的父目录），不是相对 ascmhl。
+/// 清单只保留标准内容——跳过/删除/失败等完整明细写进同目录的 PDF，不再塞扩展命名空间。
 public enum MHLReport {
     public struct Entry: Sendable {
-        /// 相对于清单所在目录的路径。
+        /// 相对媒体根目录（ascmhl 的父目录）的路径。
         public let path: String
         public let size: Int64?
         public let lastModificationDate: Date?
@@ -105,6 +105,10 @@ public enum MHLReport {
         public let hashValue: String
         /// 重命名场景：改动前的原路径。
         public let previousPath: String?
+        /// 规范要求的操作语义：original / verified / failed / new。
+        /// - original：本次首次为该文件记录哈希；
+        /// - verified：哈希与已有记录一致（拷贝时目标已相同而跳过）。
+        public let action: String
 
         public init(
             path: String,
@@ -112,7 +116,8 @@ public enum MHLReport {
             lastModificationDate: Date? = nil,
             algorithm: String,
             hashValue: String,
-            previousPath: String? = nil
+            previousPath: String? = nil,
+            action: String = "original"
         ) {
             self.path = path
             self.size = size
@@ -120,20 +125,26 @@ public enum MHLReport {
             self.algorithm = algorithm
             self.hashValue = hashValue
             self.previousPath = previousPath
+            self.action = action
         }
     }
 
-    /// 在 `directory` 根写一份 `.mhl` 清单，返回文件 URL。
+    /// 在 `<root>/ascmhl/` 下**追加一代** manifest，并更新 `ascmhl_chain.xml`。
+    ///
+    /// 代际只增不改：旧 manifest 永不被删除或覆盖，chain 里记录每一代及其 C4。
+    /// - parameter entries: 条目路径必须**相对 root**（即 ascmhl 的父目录），不是相对 ascmhl。
+    /// - returns: 新写入的 manifest URL。
     public static func write(
         entries: [Entry],
         process: String,
-        directory: URL,
-        filePrefix: String,
+        root: URL,
         startedAt: Date,
         finishedAt: Date,
-        toolVersion: String = "0.3.1",
-        detail: MHLReportDetail? = nil
+        toolVersion: String = "0.4.0"
     ) throws -> URL {
+        let folder = MHLHistory.folder(inRoot: root)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
         var xml = """
         <?xml version="1.0" encoding="UTF-8"?>
         <hashlist version="2.0" xmlns="urn:ASC:MHL:v2.0">
@@ -151,7 +162,7 @@ public enum MHLReport {
             var attrs = ""
             if let size = entry.size { attrs += " size=\"\(size)\"" }
             if let mtime = entry.lastModificationDate { attrs += " lastmodificationdate=\"\(iso(mtime))\"" }
-            xml += "\n    <hash>"
+            xml += "\n    <hash action=\"\(escape(entry.action))\">"
             xml += "\n      <path\(attrs)>\(escape(entry.path))</path>"
             xml += "\n      <\(entry.algorithm)>\(escape(entry.hashValue))</\(entry.algorithm)>"
             if let previous = entry.previousPath {
@@ -159,62 +170,17 @@ public enum MHLReport {
             }
             xml += "\n    </hash>"
         }
-        xml += "\n  </hashes>"
-        if let detail { xml += detailXML(detail) }
-        xml += "\n</hashlist>\n"
+        xml += "\n  </hashes>\n</hashlist>\n"
 
-        let fileURL = directory.appendingPathComponent(
-            ReportNaming.fileName(filePrefix: filePrefix, ext: "mhl", at: finishedAt)
-        )
-        // 先原子落盘新报告，成功后再清理旧报告；避免写失败时连历史清单一起丢失。
+        let sequence = MHLHistory.nextSequence(inRoot: root)
+        let name = MHLHistory.manifestName(sequence: sequence,
+                                           rootName: root.lastPathComponent,
+                                           at: finishedAt)
+        let fileURL = folder.appendingPathComponent(name)
+        // 先落盘 manifest，成功后再登记到 chain；反过来会留下指向空文件的坏 history。
         try xml.write(to: fileURL, atomically: true, encoding: .utf8)
-        cleanPreviousReports(directory: directory, filePrefix: filePrefix, except: fileURL)
+        try MHLHistory.appendToChain(manifest: fileURL, sequence: sequence, inRoot: root)
         return fileURL
-    }
-
-    /// 独立命名空间的完整明细段：不污染标准 `<hashes>`，官方工具仍能按规范读取哈希条目。
-    private static func detailXML(_ detail: MHLReportDetail) -> String {
-        var xml = "\n  <dk:report xmlns:dk=\"urn:ditkit:report:v1\">"
-        xml += "\n    <dk:meta>"
-        for line in detail.meta { xml += "\n      <dk:line>\(escape(line))</dk:line>" }
-        xml += "\n    </dk:meta>"
-        xml += "\n    <dk:summary>"
-        for line in detail.summary { xml += "\n      <dk:line>\(escape(line))</dk:line>" }
-        xml += "\n    </dk:summary>"
-        xml += "\n    <dk:records>"
-        for record in detail.records {
-            xml += "\n      <dk:record action=\"\(escape(record.action))\">"
-            xml += "\n        <dk:path>\(escape(record.path))</dk:path>"
-            if let previous = record.previousPath {
-                xml += "\n        <dk:previousPath>\(escape(previous))</dk:previousPath>"
-            }
-            if let size = record.size {
-                xml += "\n        <dk:size>\(size)</dk:size>"
-            }
-            if !record.algorithm.isEmpty {
-                xml += "\n        <dk:algorithm>\(escape(record.algorithm))</dk:algorithm>"
-            }
-            if !record.sourceHash.isEmpty {
-                xml += "\n        <dk:sourceHash>\(escape(record.sourceHash))</dk:sourceHash>"
-            }
-            if !record.targetHash.isEmpty {
-                xml += "\n        <dk:targetHash>\(escape(record.targetHash))</dk:targetHash>"
-            }
-            if !record.verify.isEmpty {
-                xml += "\n        <dk:verify>\(escape(record.verify))</dk:verify>"
-            }
-            if let source = record.sourcePath, !source.isEmpty {
-                xml += "\n        <dk:sourcePath>\(escape(source))</dk:sourcePath>"
-            }
-            if let target = record.targetPath, !target.isEmpty {
-                xml += "\n        <dk:targetPath>\(escape(target))</dk:targetPath>"
-            }
-            if !record.note.isEmpty {
-                xml += "\n        <dk:note>\(escape(record.note))</dk:note>"
-            }
-            xml += "\n      </dk:record>"
-        }
-        return xml + "\n    </dk:records>\n  </dk:report>"
     }
 
     private static func hostname() -> String {
@@ -226,24 +192,6 @@ public enum MHLReport {
         let f = ISO8601DateFormatter()
         f.timeZone = TimeZone.current
         return f.string(from: date)
-    }
-
-    /// 删除目录根中同一前缀的历史报告（.mhl/.pdf），保证每个目标只保留最新一组。
-    /// 只认新命名（时间在前，`时间戳_前缀.ext`）；旧命名不再识别，留在目录里也不会被删。
-    /// - parameter except: 刚写入的新报告，清理时必须跳过，否则会把自己删掉。
-    public static func cleanPreviousReports(directory: URL, filePrefix: String, except: URL? = nil) {
-        let fm = FileManager.default
-        guard let children = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
-        let keep = except?.standardizedFileURL.path
-        for child in children {
-            if let keep, child.standardizedFileURL.path == keep { continue }
-            let name = child.lastPathComponent
-            let ext = child.pathExtension.lowercased()
-            guard ext == "mhl" || ext == "pdf" else { continue }
-            // 只匹配新格式：<时间戳>_<prefix>.ext。
-            let matches = ReportNaming.stripTimestamp(name).map { $0 == filePrefix + "." + ext } ?? false
-            if matches { try? fm.removeItem(at: child) }
-        }
     }
 
     private static func escape(_ s: String) -> String {

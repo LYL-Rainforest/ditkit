@@ -201,7 +201,7 @@ final class RenameController {
                 placement: reportPlacement
             )
             if !reportURLs.isEmpty {
-                message += " · 已生成 \(reportURLs.count) 个报告文件（MHL 清单 + PDF）"
+                message += " · 已生成 \(reportURLs.count) 个报告文件（ascmhl/ 内 MHL 清单 + PDF）"
             }
         } catch {
             message += " · 报告生成失败：\(error.localizedDescription)"

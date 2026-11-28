@@ -9,19 +9,16 @@ final class ReportPlacementTests: XCTestCase {
         XCTAssertTrue(p.writeAlongside)
         XCTAssertNil(p.customURL)
         XCTAssertTrue(p.producesReports)
-        let natural = URL(fileURLWithPath: "/tmp/target")
-        let outs = p.outputs(natural: natural, basePrefix: "DitKit_传输报告")
-        XCTAssertEqual(outs.count, 1)
-        XCTAssertEqual(outs[0].directory.path, "/tmp/target")
-        XCTAssertEqual(outs[0].filePrefix, "DitKit_传输报告")
+        let roots = p.roots(natural: URL(fileURLWithPath: "/tmp/target"))
+        XCTAssertEqual(roots.count, 1)
+        XCTAssertEqual(roots[0].path, "/tmp/target")
     }
 
     func testNothingSelectedProducesNoReports() {
         let p = ReportPlacement(writeAlongside: false, customDirectory: "")
         XCTAssertFalse(p.producesReports)
         XCTAssertNil(p.customURL)
-        let outs = p.outputs(natural: URL(fileURLWithPath: "/tmp/target"), basePrefix: "P")
-        XCTAssertTrue(outs.isEmpty)
+        XCTAssertTrue(p.roots(natural: URL(fileURLWithPath: "/tmp/target")).isEmpty)
     }
 
     func testWhitespaceCustomPathCountsAsNotSelected() {
@@ -30,24 +27,21 @@ final class ReportPlacementTests: XCTestCase {
         XCTAssertFalse(p.producesReports)
     }
 
-    func testBothSelectedWritesTwoOutputsWithDistinctPrefixes() {
+    func testBothSelectedProducesTwoRoots() {
         let p = ReportPlacement(writeAlongside: true, customDirectory: "/tmp/reports")
-        let natural = URL(fileURLWithPath: "/tmp/target")
-        let outs = p.outputs(natural: natural, basePrefix: "DitKit_传输报告_复制_xxh128")
-        XCTAssertEqual(outs.count, 2)
-        XCTAssertEqual(outs[0].directory.path, "/tmp/target")
-        XCTAssertEqual(outs[0].filePrefix, "DitKit_传输报告_复制_xxh128")
-        XCTAssertEqual(outs[1].directory.path, "/tmp/reports")
-        XCTAssertTrue(outs[1].filePrefix.hasPrefix("DitKit_传输报告_复制_xxh128__"),
-                      "自定义目录的前缀必须带来源标识: \(outs[1].filePrefix)")
-        XCTAssertNotEqual(outs[0].filePrefix, outs[1].filePrefix)
+        let roots = p.roots(natural: URL(fileURLWithPath: "/tmp/target"))
+        XCTAssertEqual(roots.count, 2)
+        XCTAssertEqual(roots[0].path, "/tmp/target")
+        // 自定义目录下按来源标识建子目录：ASC MHL 的 ascmhl 目录名固定，不能平铺到一起。
+        XCTAssertEqual(roots[1].deletingLastPathComponent().path, "/tmp/reports")
+        XCTAssertTrue(roots[1].lastPathComponent.hasPrefix("target_"))
     }
 
     func testCustomOnly() {
         let p = ReportPlacement(writeAlongside: false, customDirectory: "/tmp/reports")
-        let outs = p.outputs(natural: URL(fileURLWithPath: "/tmp/target"), basePrefix: "P")
-        XCTAssertEqual(outs.count, 1)
-        XCTAssertEqual(outs[0].directory.path, "/tmp/reports")
+        let roots = p.roots(natural: URL(fileURLWithPath: "/tmp/target"))
+        XCTAssertEqual(roots.count, 1)
+        XCTAssertEqual(roots[0].deletingLastPathComponent().path, "/tmp/reports")
     }
 
     func testTildeExpansion() {
@@ -109,13 +103,13 @@ final class ReportPlacementTests: XCTestCase {
         XCTAssertTrue(token.contains("2026_11"))
     }
 
-    func testDistinctSourcesGetDistinctCustomPrefixes() {
+    func testDistinctSourcesGetDistinctCustomRoots() {
         let p = ReportPlacement(writeAlongside: false, customDirectory: "/tmp/reports")
-        let one = p.outputs(natural: URL(fileURLWithPath: "/vol/a/target"), basePrefix: "P")
-        let two = p.outputs(natural: URL(fileURLWithPath: "/vol/b/target"), basePrefix: "P")
+        let one = p.roots(natural: URL(fileURLWithPath: "/vol/a/target"))
+        let two = p.roots(natural: URL(fileURLWithPath: "/vol/b/target"))
         XCTAssertEqual(one.count, 1)
         XCTAssertEqual(two.count, 1)
-        XCTAssertNotEqual(one[0].filePrefix, two[0].filePrefix,
-                          "平铺到同一目录时，不同来源必须生成不同前缀，避免互相覆盖")
+        XCTAssertNotEqual(one[0].lastPathComponent, two[0].lastPathComponent,
+                          "同一自定义目录下，不同来源必须落到不同子目录，避免 history 互相污染")
     }
 }

@@ -62,7 +62,7 @@ struct ReportPlacementSection: View {
                     Toggle("同目录", isOn: alongsideBinding)
                         .toggleStyle(.checkbox)
                         .disabled(isDisabled)
-                    Text("写入每个\(alongsideHint)")
+                    Text("写入每个\(alongsideHint)下的 ascmhl/")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
@@ -89,7 +89,7 @@ struct ReportPlacementSection: View {
                         Button("选择…") { chooseDirectory() }
                             .disabled(isDisabled || !customOnBinding.wrappedValue)
                     }
-                    Text("多份报告平铺此目录，文件名自动带来源标识，不会互相覆盖")
+                    Text("按来源目录各建子目录，各自维护一份 ascmhl/ 报告历史")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }

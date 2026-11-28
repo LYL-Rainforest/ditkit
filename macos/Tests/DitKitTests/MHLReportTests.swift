@@ -20,19 +20,24 @@ final class MHLReportTests: XCTestCase {
                   previousPath: "old name.jpg"),
         ]
         let url = try MHLReport.write(
-            entries: entries, process: "transfer", directory: tmp,
-            filePrefix: "DitKit_测试", startedAt: Date(), finishedAt: Date()
+            entries: entries, process: "transfer", root: tmp,
+            startedAt: Date(), finishedAt: Date()
         )
-        XCTAssertTrue(url.pathExtension == "mhl")
+        // 报告落在 <root>/ascmhl/，文件名以四位代际序号开头。
+        XCTAssertEqual(url.deletingLastPathComponent().lastPathComponent, "ascmhl")
+        XCTAssertEqual(url.pathExtension, "mhl")
+        XCTAssertTrue(url.lastPathComponent.hasPrefix("0001_"),
+                      "代际序号应为 0001: \(url.lastPathComponent)")
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
 
         let xml = try String(contentsOf: url, encoding: .utf8)
         XCTAssertTrue(xml.hasPrefix("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"))
         XCTAssertTrue(xml.contains("<hashlist version=\"2.0\" xmlns=\"urn:ASC:MHL:v2.0\">"))
         XCTAssertTrue(xml.contains("<creatorinfo>"))
-        XCTAssertTrue(xml.contains("<tool version=\"0.3.1\">DitKit</tool>"))
+        XCTAssertTrue(xml.contains("<tool version=\"0.4.0\">DitKit</tool>"))
         XCTAssertTrue(xml.contains("<process>transfer</process>"))
         XCTAssertTrue(xml.contains("<path size=\"123\""))
+        XCTAssertTrue(xml.contains("<hash action=\"original\">"))
         XCTAssertTrue(xml.contains("<xxh128>0717191e67688313de5f15ab6daf7941</xxh128>"))
         XCTAssertTrue(xml.contains("<md5>d41d8cd98f00b204e9800998ecf8427e</md5>"))
         XCTAssertTrue(xml.contains("<previousPath>old name.jpg</previousPath>"))
@@ -43,59 +48,91 @@ final class MHLReportTests: XCTestCase {
         XCTAssertTrue(xml.contains("</hashlist>"))
     }
 
-    // MARK: - 完整明细段（所有操作，而不只是复制）
+    // MARK: - 标准内容（不再塞自定义扩展段）
 
-    func testMHLReportWritesFullDetailSegment() throws {
+    /// 新版清单只保留 ASC 标准内容：全部条目都在 `<hashes>` 里并带 action 语义，
+    /// 不再有 `dk:report` 扩展段——完整明细交给同目录的 PDF。
+    func testMHLReportStaysStandardWithoutExtensionSegment() throws {
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("DitKitMHLDetailTest_\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
 
-        let detail = MHLReportDetail(
-            meta: ["模式：同步", "目标目录：/tmp/a & b"],
-            summary: ["复制 1 · 跳过 1 · 删除 1 · 失败 0"],
-            records: [
-                .init(action: "复制", path: "a.txt", size: 3, algorithm: "xxh128",
-                      sourceHash: "aa", targetHash: "aa", verify: "一致"),
-                .init(action: "跳过", path: "b.txt", size: 4, algorithm: "xxh128",
-                      sourceHash: "bb", targetHash: "bb", verify: "一致"),
-                .init(action: "删除", path: "old & <x>.txt", size: 9, algorithm: "xxh128",
-                      verify: "—", note: "目标多余文件，已删除"),
-            ]
-        )
         let url = try MHLReport.write(
             entries: [
                 .init(path: "a.txt", size: 3, algorithm: "xxh128", hashValue: "aa"),
-                .init(path: "b.txt", size: 4, algorithm: "xxh128", hashValue: "bb"),
+                .init(path: "b.txt", size: 4, algorithm: "xxh128", hashValue: "bb",
+                      action: "verified"),
             ],
-            process: "transfer", directory: tmp, filePrefix: "DitKit_明细测试",
-            startedAt: Date(), finishedAt: Date(), detail: detail
+            process: "transfer", root: tmp,
+            startedAt: Date(), finishedAt: Date()
         )
         let xml = try String(contentsOf: url, encoding: .utf8)
-        XCTAssertTrue(xml.contains("<dk:report xmlns:dk=\"urn:ditkit:report:v1\">"))
-        XCTAssertTrue(xml.contains("<dk:line>模式：同步</dk:line>"))
-        XCTAssertTrue(xml.contains("目标目录：/tmp/a &amp; b"))
-        XCTAssertTrue(xml.contains("<dk:line>复制 1 · 跳过 1 · 删除 1 · 失败 0</dk:line>"))
-        XCTAssertTrue(xml.contains("action=\"复制\""))
-        XCTAssertTrue(xml.contains("action=\"跳过\""))
-        XCTAssertTrue(xml.contains("action=\"删除\""))
-        XCTAssertTrue(xml.contains("<dk:verify>—</dk:verify>"))
-        XCTAssertTrue(xml.contains("old &amp; &lt;x&gt;.txt"))
-        XCTAssertEqual(xml.components(separatedBy: "<dk:record ").count - 1, 3)
-        // 删除项没有有效目标文件，只能留在明细段，不进标准哈希清单。
-        let hashesBlock = xml.components(separatedBy: "</hashes>").first ?? ""
-        XCTAssertFalse(hashesBlock.contains("old"))
+        XCTAssertFalse(xml.contains("dk:report"), "标准 MHL 不应包含自定义扩展段")
+        XCTAssertFalse(xml.contains("urn:ditkit"), "不应出现自定义命名空间")
+        XCTAssertTrue(xml.contains("<hash action=\"original\">"))
+        XCTAssertTrue(xml.contains("<hash action=\"verified\">"))
         XCTAssertTrue(xml.hasSuffix("</hashlist>\n"))
 
-        // 读回：明细段可被解析，元信息/操作/备注都不丢。
+        // 读回：条目齐全，解析结果里没有明细段。
         let document = try MHLReader.read(url)
-        XCTAssertEqual(document.detail?.meta.first, "模式：同步")
-        XCTAssertEqual(document.detail?.summary.count, 1)
-        XCTAssertEqual(document.detail?.records.count, 3)
-        XCTAssertEqual(document.detail?.records[2].action, "删除")
-        XCTAssertEqual(document.detail?.records[2].path, "old & <x>.txt")
-        XCTAssertEqual(document.detail?.records[2].note, "目标多余文件，已删除")
-        XCTAssertEqual(document.entries.count, 2, "标准哈希条目不受明细段影响")
+        XCTAssertEqual(document.entries.count, 2)
+        XCTAssertNil(document.detail, "新版清单没有明细段")
+    }
+
+    // MARK: - chain 与代际累积
+
+    /// 每次写都新增一代：manifest 编号递增、旧的永不删除、chain 逐条记录且 C4 非空。
+    func testHistoryAccumulatesGenerationsAndChain() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("DitKitHistory_\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let first = try MHLReport.write(
+            entries: [.init(path: "a.txt", algorithm: "xxh128", hashValue: "aa")],
+            process: "transfer", root: root, startedAt: Date(), finishedAt: Date()
+        )
+        let second = try MHLReport.write(
+            entries: [.init(path: "a.txt", algorithm: "xxh128", hashValue: "aa")],
+            process: "transfer", root: root, startedAt: Date(), finishedAt: Date()
+        )
+
+        XCTAssertTrue(first.lastPathComponent.hasPrefix("0001_"))
+        XCTAssertTrue(second.lastPathComponent.hasPrefix("0002_"))
+        XCTAssertTrue(fm.fileExists(atPath: first.path), "旧代 manifest 绝不能被删除")
+
+        let chain = MHLReader.readChain(inRoot: root)
+        XCTAssertEqual(chain.count, 2, "chain 应记录两代")
+        XCTAssertEqual(chain.map(\.sequence), [1, 2], "sequencenr 必须从 1 连续递增")
+        XCTAssertEqual(chain[1].path, second.lastPathComponent)
+        XCTAssertEqual(chain[0].c4.count, 64, "C4 是 64 位十六进制")
+        XCTAssertTrue(chain[0].c4.allSatisfy { $0.isHexDigit })
+
+        // chain 文件本身落在 ascmhl/ 下且根元素正确。
+        let chainURL = MHLHistory.folder(inRoot: root).appendingPathComponent("ascmhl_chain.xml")
+        let chainXML = try String(contentsOf: chainURL, encoding: .utf8)
+        XCTAssertTrue(chainXML.contains("urn:ASC:MHL:DIRECTORY:v2.0"))
+        XCTAssertTrue(chainXML.contains("sequencenr=\"1\""))
+
+        // 最新一代可被读回，且 root 解析为 ascmhl 的父目录。
+        let latest = try MHLReader.readLatest(inRoot: root)
+        XCTAssertEqual(latest.url.resolvingSymlinksInPath(), second.resolvingSymlinksInPath())
+        XCTAssertEqual(latest.root.resolvingSymlinksInPath().path,
+                       root.resolvingSymlinksInPath().path)
+    }
+
+    /// C4 = SHA-256(hex(SHA-256(data)))，与 chain 校验口径一致。
+    /// 期望值由 openssl 独立算出，锁定算法实现（不是只看长度）。
+    func testC4IsDoubleSHA256OfHexDigest() {
+        let data = Data("hello".utf8)
+        let c4 = MHLHistory.c4(of: data)
+        XCTAssertEqual(c4, "d7914fe546b684688bb95f4f888a92dfc680603a75f23eb823658031fff766d9")
+        // 空内容也必须给出稳定值（不能因为 baseAddress 为 nil 就崩）。
+        XCTAssertEqual(MHLHistory.c4(of: Data()),
+                       "cd372fb85148700fa88095e3492d3f9f5beb43e555e5ff26d95f5a6adc36f8e6")
+        XCTAssertEqual(c4, MHLHistory.c4(of: data), "同内容必须得到同一 C4")
+        XCTAssertNotEqual(c4, MHLHistory.c4(of: Data("hello2".utf8)))
     }
 
     // MARK: - RenameMHL（in-place 流程，previousPath 记录原文件名）
@@ -138,28 +175,24 @@ final class MHLReportTests: XCTestCase {
         ]
 
         let urls = try await RenameMHL.write(items: items, startedAt: Date(), finishedAt: Date())
-        // dirA 有重命名 → 写一组（.mhl + .pdf）；dirB 全部无需改动 → 不写。
+        // dirA 有重命名 → 写一组（manifest + PDF，都在 dirA/ascmhl）；dirB 全部无需改动 → 不写。
         XCTAssertEqual(urls.count, 2)
         let mhlURL = urls.first { $0.pathExtension == "mhl" }
         let pdfURL = urls.first { $0.pathExtension == "pdf" }
         XCTAssertNotNil(mhlURL)
         XCTAssertNotNil(pdfURL)
-        XCTAssertEqual(mhlURL!.deletingLastPathComponent().standardizedFileURL.path,
-                       dirA.standardizedFileURL.path)
-        XCTAssertEqual(pdfURL!.deletingLastPathComponent().standardizedFileURL.path,
-                       dirA.standardizedFileURL.path)
+        let historyFolder = dirA.appendingPathComponent("ascmhl").standardizedFileURL.path
+        XCTAssertEqual(mhlURL!.deletingLastPathComponent().standardizedFileURL.path, historyFolder)
+        XCTAssertEqual(pdfURL!.deletingLastPathComponent().standardizedFileURL.path, historyFolder)
 
         let xml = try String(contentsOf: mhlURL!, encoding: .utf8)
         XCTAssertTrue(xml.contains("<process>in-place</process>"))
         XCTAssertTrue(xml.contains("<xxh128>"))
         XCTAssertTrue(xml.contains("<previousPath>old1.jpg</previousPath>"))
-        // 失败项（old3）不进标准 <hashes>，但要完整留在明细段里。
+        // 失败项（old3）没有有效目标文件，不进 <hashes>；它的明细只在同目录 PDF 里。
         let hashesBlock = xml.components(separatedBy: "</hashes>").first ?? ""
         XCTAssertFalse(hashesBlock.contains("old3"))
-        XCTAssertTrue(xml.contains("<dk:report xmlns:dk=\"urn:ditkit:report:v1\">"))
-        XCTAssertTrue(xml.contains("action=\"失败\""))
-        XCTAssertTrue(xml.contains("old3.jpg"))
-        XCTAssertTrue(xml.contains("目标文件已存在"))
+        XCTAssertFalse(xml.contains("old3.jpg"), "失败的旧文件名不应出现在标准清单里")
         // 哈希值为 32 位十六进制（XXH128：128 bit = 16 字节 = 32 hex，大端）。
         if let start = xml.range(of: "<xxh128>")?.upperBound,
            let end = xml.range(of: "</xxh128>")?.lowerBound {
@@ -209,7 +242,7 @@ final class MHLReportTests: XCTestCase {
         XCTAssertEqual(urls.count, 2)
         let mhl = try XCTUnwrap(urls.first { $0.pathExtension == "mhl" })
         let xml = try String(contentsOf: mhl, encoding: .utf8)
-        XCTAssertEqual(xml.components(separatedBy: "<hash>").count - 1, 1, "清单只含已完成项")
+        XCTAssertEqual(xml.components(separatedBy: "<hash ").count - 1, 1, "清单只含已完成项")
         XCTAssertTrue(xml.contains("20261110_120000_123.jpg"))
         XCTAssertFalse(xml.contains("20261110_120000_999.jpg"), "未处理项不应进清单")
         XCTAssertTrue(xml.contains("<previousPath>old1.jpg</previousPath>"))

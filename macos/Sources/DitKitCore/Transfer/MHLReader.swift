@@ -28,8 +28,11 @@ public struct MHLDocument: Sendable {
     }
 
     public let url: URL
-    /// 清单所在目录：校验时以它为根拼接条目里的相对路径。
+    /// manifest 文件所在目录（通常为 `<root>/ascmhl`）。
     public let directory: URL
+    /// 条目相对路径的根：manifest 位于 `ascmhl/` 内时是它的父目录，否则就是 manifest 所在目录。
+    /// 校验拼路径必须用这个，而不是 `directory`。
+    public let root: URL
     public let version: String
     public let creationDate: String
     public let hostname: String
@@ -44,11 +47,13 @@ public struct MHLDocument: Sendable {
 public enum MHLReaderError: LocalizedError, Sendable {
     case notHashlist
     case missingHashes
+    case noManifest
 
     public var errorDescription: String? {
         switch self {
         case .notHashlist: return "不是有效的 ASC MHL 清单（根节点应为 hashlist）"
         case .missingHashes: return "清单中缺少 hashes 区块"
+        case .noManifest: return "该目录下没有找到 ASC MHL 清单（缺少 ascmhl 文件夹）"
         }
     }
 }
@@ -59,17 +64,18 @@ public enum MHLReader {
         "md5", "xxh128", "xxh3", "xxh64", "sha1", "sha256", "c4",
     ]
 
+    /// 读单个 manifest 文件（`ascmhl/` 内的某一代，或外部散放的 `.mhl`）。
     public static func read(_ url: URL) throws -> MHLDocument {
         let data = try Data(contentsOf: url)
         let xml = try XMLDocument(data: data, options: [])
-        guard let root = xml.rootElement(), localName(root) == "hashlist" else {
+        guard let hashlist = xml.rootElement(), localName(hashlist) == "hashlist" else {
             throw MHLReaderError.notHashlist
         }
 
-        let creator = first(root, "creatorinfo")
+        let creator = first(hashlist, "creatorinfo")
         let tool = creator.flatMap { first($0, "tool") }
-        let processInfo = first(root, "processinfo")
-        let hashes = first(root, "hashes")
+        let processInfo = first(hashlist, "processinfo")
+        let hashes = first(hashlist, "hashes")
 
         var entries: [MHLDocument.Entry] = []
         if let hashes {
@@ -105,11 +111,12 @@ public enum MHLReader {
         }
 
         let toolVersion = (tool as? XMLElement)?.attribute(forName: "version")?.stringValue ?? ""
-        let detail = first(root, "report").map(parseDetail)
+        let detail = first(hashlist, "report").map(parseDetail)
         return MHLDocument(
             url: url,
             directory: url.deletingLastPathComponent(),
-            version: root.attribute(forName: "version")?.stringValue ?? "",
+            root: MHLHistory.root(of: url),
+            version: hashlist.attribute(forName: "version")?.stringValue ?? "",
             creationDate: text(creator.flatMap { first($0, "creationdate") }),
             hostname: text(creator.flatMap { first($0, "hostname") }),
             toolName: text(tool),
@@ -118,6 +125,19 @@ public enum MHLReader {
             entries: entries,
             detail: detail
         )
+    }
+
+    /// 从媒体根目录读**最新一代** manifest（没有 history 时抛 `noManifest`）。
+    public static func readLatest(inRoot root: URL) throws -> MHLDocument {
+        guard let manifest = MHLHistory.latestManifest(inRoot: root) else {
+            throw MHLReaderError.noManifest
+        }
+        return try read(manifest)
+    }
+
+    /// 读整份 history 的 chain（按代际排序）；不存在时返回空数组。
+    public static func readChain(inRoot root: URL) -> [MHLHistory.ChainEntry] {
+        MHLHistory.readChain(inRoot: root)
     }
 
     // MARK: - DitKit 完整明细段

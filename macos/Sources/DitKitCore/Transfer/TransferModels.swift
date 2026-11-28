@@ -55,15 +55,26 @@ public struct TransferProgress: Sendable {
     public var bytesDone: Int64
     public var bytesTotal: Int64
     public var phase: String
+    /// 已用秒数（从任务开始计，含哈希/跳过阶段）。
+    public var elapsedSeconds: TimeInterval
+    /// 瞬时速率（字节/秒）；≤0 表示暂时无法估计（刚启动、暂停、全是跳过项）。
+    public var speedBytesPerSec: Double
+    /// 预计剩余秒数；nil 表示无法估计（速率为 0 或已接近完成）。
+    public var remainingSeconds: TimeInterval?
 
     public init(filesDone: Int = 0, filesTotal: Int = 0, currentFile: String = "",
-                bytesDone: Int64 = 0, bytesTotal: Int64 = 0, phase: String = "") {
+                bytesDone: Int64 = 0, bytesTotal: Int64 = 0, phase: String = "",
+                elapsedSeconds: TimeInterval = 0, speedBytesPerSec: Double = 0,
+                remainingSeconds: TimeInterval? = nil) {
         self.filesDone = filesDone
         self.filesTotal = filesTotal
         self.currentFile = currentFile
         self.bytesDone = bytesDone
         self.bytesTotal = bytesTotal
         self.phase = phase
+        self.elapsedSeconds = elapsedSeconds
+        self.speedBytesPerSec = speedBytesPerSec
+        self.remainingSeconds = remainingSeconds
     }
 }
 

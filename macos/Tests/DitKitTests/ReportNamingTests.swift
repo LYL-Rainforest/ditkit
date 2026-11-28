@@ -33,30 +33,29 @@ final class ReportNamingTests: XCTestCase {
         XCTAssertNil(ReportNaming.stripTimestamp("a.txt"))
     }
 
-    func testCleanPreviousReportsRemovesOnlyNewFormat() throws {
+    /// 新布局下只清理同前缀的旧 PDF；manifest 属于 chain 管理的代际，绝不能删。
+    func testCleanOldReportsRemovesOnlyMatchingPdf() throws {
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent("DitKitClean_\(UUID().uuidString)")
         defer { try? fm.removeItem(at: dir) }
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
 
         let prefix = "DitKit_传输报告_复制_xxh128"
-        let newOld = dir.appendingPathComponent("20261101_000000_000_\(prefix).mhl")
-        let newPdf = dir.appendingPathComponent("20261102_000000_000_\(prefix).pdf")
-        let legacy = dir.appendingPathComponent("\(prefix)_20261103_000000000.mhl")
-        let other = dir.appendingPathComponent("20261104_000000_000_DitKit_重命名报告.mhl")
-        for url in [newOld, newPdf, legacy, other] {
+        let oldPDF = dir.appendingPathComponent("20261101_000000_000_\(prefix).pdf")
+        let manifest = dir.appendingPathComponent("0001_target_2026-11-01_000000.mhl")
+        let otherPDF = dir.appendingPathComponent("20261104_000000_000_DitKit_重命名报告.pdf")
+        for url in [oldPDF, manifest, otherPDF] {
             try Data("x".utf8).write(to: url)
         }
 
-        let kept = dir.appendingPathComponent("20261120_105208_123_\(prefix).mhl")
+        let kept = dir.appendingPathComponent("20261120_105208_123_\(prefix).pdf")
         try Data("new".utf8).write(to: kept)
-        MHLReport.cleanPreviousReports(directory: dir, filePrefix: prefix, except: kept)
+        MHLHistory.cleanOldReports(in: dir, filePrefix: prefix, ext: "pdf", except: kept)
 
         let remaining = Set(try fm.contentsOfDirectory(atPath: dir.path))
-        XCTAssertTrue(remaining.contains(kept.lastPathComponent), "刚写入的新报告不能被清理")
-        XCTAssertFalse(remaining.contains(newOld.lastPathComponent), "同前缀旧格式报告应被清理")
-        XCTAssertFalse(remaining.contains(newPdf.lastPathComponent), "同前缀旧格式 PDF 应被清理")
-        XCTAssertTrue(remaining.contains(legacy.lastPathComponent), "前缀在前的旧命名不再识别，应保留")
-        XCTAssertTrue(remaining.contains(other.lastPathComponent), "不同前缀的报告不能被清理")
+        XCTAssertTrue(remaining.contains(kept.lastPathComponent), "刚写入的 PDF 不能被清理")
+        XCTAssertFalse(remaining.contains(oldPDF.lastPathComponent), "同前缀旧 PDF 应被清理")
+        XCTAssertTrue(remaining.contains(manifest.lastPathComponent), "manifest 属于 chain 代际，绝不能删")
+        XCTAssertTrue(remaining.contains(otherPDF.lastPathComponent), "不同前缀的报告不能被清理")
     }
 }

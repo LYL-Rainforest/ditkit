@@ -117,10 +117,11 @@ public enum MHLVerifier {
             return .init(entry: entry, status: .unsupported,
                          detail: "DitKit 暂不支持 \(entry.algorithm) 算法")
         }
-        // 清单来自外部文件，path 必须是指向清单目录内的相对路径，杜绝 ../ 穿越读取任意文件。
-        guard let fileURL = safeURL(for: entry.path, under: document.directory) else {
+        // 清单来自外部文件，path 必须是指向媒体根目录内的相对路径，杜绝 ../ 穿越读取任意文件。
+        // 注意基准是 document.root（ascmhl 的父目录），不是 manifest 所在的 ascmhl 目录。
+        guard let fileURL = safeURL(for: entry.path, under: document.root) else {
             return .init(entry: entry, status: .failed,
-                         detail: "清单条目路径非法：只允许清单目录内的相对路径")
+                         detail: "清单条目路径非法：只允许媒体目录内的相对路径")
         }
         guard fm.fileExists(atPath: fileURL.path) else {
             return .init(entry: entry, status: .missing, detail: "文件不存在")
