@@ -1,5 +1,6 @@
 import Foundation
 import CommonCrypto
+import Darwin
 
 /// ASC MHL v2.0 history 目录管理。
 ///
@@ -56,12 +57,13 @@ public enum MHLHistory {
         return isHistoryFolder(parent) ? parent.deletingLastPathComponent() : parent
     }
 
-    /// manifest 文件名：`0001_<root 目录名>_2026-11-28_131500.mhl`。
+    /// manifest 文件名：`0001_<root 目录名>_2026-11-28_131500Z.mhl`。
+    /// 官方规范用 UTC 时刻并在秒后带 `Z`，不能写本地时间。
     public static func manifestName(sequence: Int, rootName: String, at date: Date) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone.current
-        formatter.dateFormat = "yyyy-MM-dd_HHmmss"
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd_HHmmss'Z'"
         return String(format: "%04d_%@_%@.mhl", sequence, sanitize(rootName), formatter.string(from: date))
     }
 
@@ -210,22 +212,35 @@ public enum MHLHistory {
 
     // MARK: - C4
 
-    /// C4：对内容取 SHA-256 → 转小写十六进制字符串 → 对该字符串再取 SHA-256。
-    /// chain 文件固定使用 C4，与媒体文件的哈希算法无关（规范强制）。
+    /// C4ID（官方 C4 算法）：SHA-512 → 转成大整数 → Base58 → 左补 '1' 到 88 位 → 前缀 "c4"，共 90 字符。
+    /// 字符集去掉了 0/O/I/l，与 Bitcoin Base58 相同；chain 里固定用它，与媒体文件算法无关。
+    /// 官方参考实现：ascmitc/mhl `ascmhl/hasher.py` 的 `C4.string_digest()`。
     public static func c4(of data: Data) -> String {
-        sha256Hex(Data(sha256Hex(data).utf8))
+        let alphabet = Array("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
+        var digest = [UInt8](repeating: 0, count: Int(CC_SHA512_DIGEST_LENGTH))
+        data.withUnsafeBytes { buffer in
+            _ = CC_SHA512(buffer.baseAddress, CC_LONG(buffer.count), &digest)
+        }
+
+        // SHA-512 = 512 bit ≈ 88 位 base58 数字，数组必须 ≥88，否则高位被截断。
+        var digits = [UInt8](repeating: 0, count: 96)
+        for byte in digest {
+            var carry = Int(byte)
+            for i in stride(from: 95, through: 0, by: -1) {
+                carry += Int(digits[i]) * 256
+                digits[i] = UInt8(carry % 58)
+                carry /= 58
+            }
+        }
+        var start = 0
+        while start < digits.count - 1 && digits[start] == 0 { start += 1 }
+        var body = digits[start...].map { alphabet[Int($0)] }
+        if body.count < 88 { body = Array(repeating: Character("1"), count: 88 - body.count) + body }
+        return "c4" + String(body)
     }
 
     public static func c4(ofFileAt url: URL) throws -> String {
         c4(of: try Data(contentsOf: url))
-    }
-
-    private static func sha256Hex(_ data: Data) -> String {
-        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
-        data.withUnsafeBytes { buffer in
-            _ = CC_SHA256(buffer.baseAddress, CC_LONG(buffer.count), &digest)
-        }
-        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     // MARK: - XML 辅助

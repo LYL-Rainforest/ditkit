@@ -57,6 +57,12 @@ final class TransferController {
         }
     }
 
+    /// 供任务队列取一份配置快照；配置不完整时返回 nil。
+    func queueConfig() -> TransferConfig? {
+        guard canRun else { return nil }
+        return makeConfig()
+    }
+
     // MARK: - 来源
 
     func addSources(_ urls: [URL]) {

@@ -84,6 +84,7 @@ public enum MHLReader {
                 let path = text(pathNode)
                 guard !path.isEmpty else { continue }
 
+                // action 官方写在算法元素上、旧版写在 <hash> 上；读取只用算法名与值，两种位置都不影响。
                 var algorithm = ""
                 var value = ""
                 for child in elements(hash) {

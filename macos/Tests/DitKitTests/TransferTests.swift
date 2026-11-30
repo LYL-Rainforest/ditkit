@@ -97,7 +97,7 @@ final class TransferTests: XCTestCase {
         XCTAssertTrue(mhl.contains("<process>transfer</process>"))
         XCTAssertTrue(mhl.contains("<xxh128>"))
         XCTAssertTrue(mhl.contains("<path"))
-        XCTAssertTrue(mhl.contains("<hash action=\"original\">"))
+        XCTAssertTrue(mhl.contains("<xxh128 action=\"original\">"))
         // PDF 报告与 manifest 同目录（ascmhl/），存在且为合法 PDF 文件头。
         let pdfURL = try XCTUnwrap(result.reportURLs.first { $0.pathExtension == "pdf" })
         XCTAssertEqual(pdfURL.deletingLastPathComponent(), reportURL.deletingLastPathComponent())
@@ -196,7 +196,7 @@ final class TransferTests: XCTestCase {
         let firstHashes = firstXML.components(separatedBy: "</hashes>").first ?? ""
         XCTAssertFalse(firstHashes.contains("stale.txt"), "已删除文件不应进标准哈希清单")
         XCTAssertTrue(firstHashes.contains("a.txt"))
-        XCTAssertTrue(firstHashes.contains("<hash action=\"original\">"))
+        XCTAssertTrue(firstHashes.contains("<xxh128 action=\"original\">"))
 
         // 第二次同步：全部跳过，且跳过记录带哈希校验（源=目标才允许跳过）。
         let second = await TransferEngine.execute(config: config, onProgress: { _ in })
@@ -244,7 +244,7 @@ final class TransferTests: XCTestCase {
         XCTAssertEqual(result.reportURLs.count, 2, "停止后仍生成 MHL + PDF")
         let mhl = try XCTUnwrap(result.reportURLs.first { $0.pathExtension == "mhl" })
         let xml = try String(contentsOf: mhl, encoding: .utf8)
-        XCTAssertEqual(xml.components(separatedBy: "<hash ").count - 1, 1, "部分清单只含已完成项")
+        XCTAssertEqual(xml.components(separatedBy: "<hash>").count - 1, 1, "部分清单只含已完成项")
         let pdf = try XCTUnwrap(result.reportURLs.first { $0.pathExtension == "pdf" })
         XCTAssertTrue(fm.fileExists(atPath: pdf.path))
         let copiedNames = try fm.contentsOfDirectory(atPath: target.path).filter { name in

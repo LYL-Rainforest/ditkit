@@ -5,6 +5,8 @@ import DitKitCore
 /// 文件传输标签页：复制模式 / 同步模式。
 struct TransferView: View {
     @State private var controller = TransferController()
+    @State private var queue = TransferQueueStore()
+    @State private var queueExpanded = false
     /// 当前被拖拽悬停的目标框序号，用于单独高亮。
     @State private var targetedTarget: Int?
 
@@ -21,6 +23,7 @@ struct TransferView: View {
                                    alongsideHint: "目标目录根")
             if controller.isActive { progressSection }
             resultSection
+            queueSection
         }
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -70,9 +73,16 @@ struct TransferView: View {
             }
             Button("清空") { controller.resetForMode() }
                 .disabled(controller.isRunning)
+            Button("加入队列") {
+                guard let config = controller.queueConfig() else { return }
+                queue.enqueue(config: config)
+                queueExpanded = true
+            }
+            .disabled(!controller.canRun)
+            .help("把当前配置加入队列，按顺序自动执行")
             Button("开始传输") { controller.run() }
                 .buttonStyle(.borderedProminent)
-                .disabled(!controller.canRun)
+                .disabled(!controller.canRun || queue.isRunning)
         }
     }
 
@@ -265,6 +275,157 @@ struct TransferView: View {
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
+        }
+    }
+
+    // MARK: - 任务队列
+
+    private var queueSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) { queueExpanded.toggle() }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: queueExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        Text("任务队列").font(.caption.weight(.semibold))
+                        Text(queue.summaryText).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+
+                Spacer(minLength: 6)
+
+                if queue.isRunning {
+                    ProgressView().controlSize(.small)
+                    Button(queue.isPaused || queue.pausedJobID != nil ? "继续" : "暂停") {
+                        queue.pauseOrResume()
+                    }
+                    .controlSize(.small)
+                    .help("暂停 / 继续整队；单项控制见每行右侧按钮")
+                    Button("停止队列", role: .destructive) { queue.stopQueue() }
+                        .controlSize(.small)
+                }
+                if !queue.isRunning, queue.finishedCount > 0 {
+                    Button("清空已结束") { queue.clearFinished() }.controlSize(.small)
+                }
+                if !queue.jobs.isEmpty {
+                    Button("清空队列", role: .destructive) { queue.clearAll() }.controlSize(.small)
+                }
+            }
+
+            Text(queue.message).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+
+            if queueExpanded {
+                if queue.jobs.isEmpty {
+                    Text("配好来源与目标后点「加入队列」；队列默认串行执行，每一项都能单独开始 / 暂停 / 取消，单个任务失败会跳过并继续下一个。")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                } else {
+                    jobList
+                }
+            }
+        }
+        .padding(10)
+        .background(Color.secondary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var jobList: some View {
+        ScrollView {
+            LazyVStack(spacing: 3) {
+                ForEach(Array(queue.jobs.enumerated()), id: \.element.id) { index, job in
+                    jobRow(index: index, job: job)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+        .frame(height: 132)
+    }
+
+    private func jobRow(index: Int, job: TransferJob) -> some View {
+        HStack(spacing: 8) {
+            Text("\(index + 1)")
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.tertiary)
+                .frame(width: 20, alignment: .trailing)
+            Circle().fill(statusColor(job.status)).frame(width: 7, height: 7)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(job.title).font(.system(size: 12)).lineLimit(1)
+                Text(job.status.isOccupyingRunner
+                     ? "\(job.progress.filesDone)/\(job.progress.filesTotal) 个文件 · \(job.progress.phase)"
+                     : (job.note.isEmpty ? job.status.displayName : job.note))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Text(job.status.displayName)
+                .font(.caption2)
+                .foregroundStyle(statusColor(job.status))
+                .frame(width: 46, alignment: .trailing)
+            jobActions(job)
+        }
+        .padding(.vertical, 3)
+        .padding(.horizontal, 6)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 5))
+    }
+
+    /// 单项控制：开始 / 暂停 / 继续 / 取消 / 重跑，按状态只给可用的那几个。
+    @ViewBuilder
+    private func jobActions(_ job: TransferJob) -> some View {
+        HStack(spacing: 2) {
+            switch job.status {
+            case .waiting:
+                iconButton("play.fill", "优先执行这一项") { queue.startJob(job.id) }
+                removeButton(job)
+            case .running:
+                iconButton("pause.fill", "暂停这一项（后续任务继续排队）") { queue.pauseJob(job.id) }
+                iconButton("stop.fill", "取消这一项") { queue.cancelJob(job.id) }
+            case .paused:
+                iconButton("play.fill", "继续这一项") { queue.resumeJob(job.id) }
+                iconButton("stop.fill", "取消这一项") { queue.cancelJob(job.id) }
+            case .done, .failed, .stopped:
+                iconButton("arrow.clockwise", "按原配置重跑") { queue.startJob(job.id) }
+                removeButton(job)
+            }
+        }
+    }
+
+    private func iconButton(_ symbol: String, _ help: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 10, weight: .semibold))
+                .frame(width: 18, height: 16)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .help(help)
+    }
+
+    private func removeButton(_ job: TransferJob) -> some View {
+        Button {
+            queue.remove(job.id)
+        } label: {
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 11))
+                .frame(width: 18, height: 16)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.tertiary)
+        .help("从队列移除")
+    }
+
+    private func statusColor(_ status: JobStatus) -> Color {
+        switch status {
+        case .waiting: return .secondary
+        case .running: return .accentColor
+        case .paused: return .yellow
+        case .done: return .green
+        case .failed: return .red
+        case .stopped: return .orange
         }
     }
 

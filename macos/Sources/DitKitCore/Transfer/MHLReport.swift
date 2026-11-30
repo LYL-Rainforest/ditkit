@@ -73,17 +73,26 @@ public struct MHLReportDetail: Sendable {
 ///   <creatorinfo>
 ///     <creationdate>ISO8601</creationdate>
 ///     <hostname>…</hostname>
-///     <tool version="0.4.0">DitKit</tool>
+///     <tool version="0.4.1">DitKit</tool>
 ///   </creatorinfo>
 ///   <processinfo>
 ///     <process>transfer|in-place|flatten</process>
+///     <roothash>                        ← 可选，目录内容/结构哈希
+///       <content><c4 …/></content>
+///       <structure><c4 …/></structure>
+///     </roothash>
 ///   </processinfo>
 ///   <hashes>
-///     <hash action="original|verified|failed">
+///     <hash>
 ///       <path size="…" lastmodificationdate="ISO8601">相对路径</path>
-///       <xxh128>64 位十六进制（大端）</xxh128>
+///       <xxh128 action="original|verified|failed">64 位十六进制（大端）</xxh128>
 ///       <previousPath>原路径（可选，重命名场景）</previousPath>
 ///     </hash>
+///     <directoryhash>                   ← 可选，每个子目录一条
+///       <path>相对路径</path>
+///       <content><c4 …/></content>
+///       <structure><c4 …/></structure>
+///     </directoryhash>
 ///   </hashes>
 /// </hashlist>
 /// ```
@@ -140,10 +149,18 @@ public enum MHLReport {
         root: URL,
         startedAt: Date,
         finishedAt: Date,
-        toolVersion: String = "0.4.0"
+        toolVersion: String = "0.4.1"
     ) throws -> URL {
         let folder = MHLHistory.folder(inRoot: root)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        // 目录哈希：用清单里实际使用的算法，对本次收录的文件计算官方 content/structure。
+        // 算法混用时取第一条（DitKit 单次任务只有一种算法），不支持的算法则省略。
+        let hashAlgorithm = entries.first?.algorithm.lowercased() ?? ""
+        let dirHashes = MHLDirectoryHash.compute(
+            entries: entries.map { (path: $0.path, hashValue: $0.hashValue) },
+            algorithm: hashAlgorithm
+        )
 
         var xml = """
         <?xml version="1.0" encoding="UTF-8"?>
@@ -155,20 +172,27 @@ public enum MHLReport {
           </creatorinfo>
           <processinfo>
             <process>\(process)</process>
-          </processinfo>
-          <hashes>
         """
+        if let root = dirHashes.root { xml += renderHashBlock(root, indent: "    ", tag: "roothash") }
+        xml += "\n  </processinfo>\n  <hashes>"
         for entry in entries {
             var attrs = ""
             if let size = entry.size { attrs += " size=\"\(size)\"" }
             if let mtime = entry.lastModificationDate { attrs += " lastmodificationdate=\"\(iso(mtime))\"" }
-            xml += "\n    <hash action=\"\(escape(entry.action))\">"
+            // 官方 XSD：action 挂在算法元素上，不是 <hash> 上。
+            xml += "\n    <hash>"
             xml += "\n      <path\(attrs)>\(escape(entry.path))</path>"
-            xml += "\n      <\(entry.algorithm)>\(escape(entry.hashValue))</\(entry.algorithm)>"
+            xml += "\n      <\(entry.algorithm) action=\"\(escape(entry.action))\">\(escape(entry.hashValue))</\(entry.algorithm)>"
             if let previous = entry.previousPath {
                 xml += "\n      <previousPath>\(escape(previous))</previousPath>"
             }
             xml += "\n    </hash>"
+        }
+        for dir in dirHashes.directories {
+            xml += "\n    <directoryhash>"
+            xml += "\n      <path>\(escape(dir.path))</path>"
+            xml += renderHashBlock(dir.digest, indent: "      ", tag: nil)
+            xml += "\n    </directoryhash>"
         }
         xml += "\n  </hashes>\n</hashlist>\n"
 
@@ -181,6 +205,18 @@ public enum MHLReport {
         try xml.write(to: fileURL, atomically: true, encoding: .utf8)
         try MHLHistory.appendToChain(manifest: fileURL, sequence: sequence, inRoot: root)
         return fileURL
+    }
+
+    /// `<content>` / `<structure>` 各包一个哈希算法元素。roothash 外层再包一层同名标签。
+    private static func renderHashBlock(_ digest: MHLDirectoryHash.Digest,
+                                        indent: String, tag: String?) -> String {
+        let algorithm = digest.algorithm
+        let content = escape(digest.content)
+        let structure = escape(digest.structure)
+        let inner = "\n\(indent)  <content>\n\(indent)    <\(algorithm)>\(content)</\(algorithm)>\n\(indent)  </content>"
+            + "\n\(indent)  <structure>\n\(indent)    <\(algorithm)>\(structure)</\(algorithm)>\n\(indent)  </structure>"
+        guard let tag else { return inner }
+        return "\n\(indent)<\(tag)>" + inner + "\n\(indent)</\(tag)>"
     }
 
     private static func hostname() -> String {

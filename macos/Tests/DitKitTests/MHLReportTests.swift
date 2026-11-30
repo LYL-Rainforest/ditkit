@@ -34,12 +34,12 @@ final class MHLReportTests: XCTestCase {
         XCTAssertTrue(xml.hasPrefix("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"))
         XCTAssertTrue(xml.contains("<hashlist version=\"2.0\" xmlns=\"urn:ASC:MHL:v2.0\">"))
         XCTAssertTrue(xml.contains("<creatorinfo>"))
-        XCTAssertTrue(xml.contains("<tool version=\"0.4.0\">DitKit</tool>"))
+        XCTAssertTrue(xml.contains("<tool version=\"0.4.1\">DitKit</tool>"))
         XCTAssertTrue(xml.contains("<process>transfer</process>"))
         XCTAssertTrue(xml.contains("<path size=\"123\""))
-        XCTAssertTrue(xml.contains("<hash action=\"original\">"))
-        XCTAssertTrue(xml.contains("<xxh128>0717191e67688313de5f15ab6daf7941</xxh128>"))
-        XCTAssertTrue(xml.contains("<md5>d41d8cd98f00b204e9800998ecf8427e</md5>"))
+        XCTAssertTrue(xml.contains("<hash>"))
+        XCTAssertTrue(xml.contains("<xxh128 action=\"original\">0717191e67688313de5f15ab6daf7941</xxh128>"))
+        XCTAssertTrue(xml.contains("<md5 action=\"original\">d41d8cd98f00b204e9800998ecf8427e</md5>"))
         XCTAssertTrue(xml.contains("<previousPath>old name.jpg</previousPath>"))
         // XML 转义
         XCTAssertTrue(xml.contains("new name &amp; &lt;file&gt;.jpg"))
@@ -70,8 +70,8 @@ final class MHLReportTests: XCTestCase {
         let xml = try String(contentsOf: url, encoding: .utf8)
         XCTAssertFalse(xml.contains("dk:report"), "标准 MHL 不应包含自定义扩展段")
         XCTAssertFalse(xml.contains("urn:ditkit"), "不应出现自定义命名空间")
-        XCTAssertTrue(xml.contains("<hash action=\"original\">"))
-        XCTAssertTrue(xml.contains("<hash action=\"verified\">"))
+        XCTAssertTrue(xml.contains("<xxh128 action=\"original\">"))
+        XCTAssertTrue(xml.contains("<xxh128 action=\"verified\">"))
         XCTAssertTrue(xml.hasSuffix("</hashlist>\n"))
 
         // 读回：条目齐全，解析结果里没有明细段。
@@ -106,8 +106,8 @@ final class MHLReportTests: XCTestCase {
         XCTAssertEqual(chain.count, 2, "chain 应记录两代")
         XCTAssertEqual(chain.map(\.sequence), [1, 2], "sequencenr 必须从 1 连续递增")
         XCTAssertEqual(chain[1].path, second.lastPathComponent)
-        XCTAssertEqual(chain[0].c4.count, 64, "C4 是 64 位十六进制")
-        XCTAssertTrue(chain[0].c4.allSatisfy { $0.isHexDigit })
+        XCTAssertEqual(chain[0].c4.count, 90, "官方 C4ID 固定 90 字符")
+        XCTAssertTrue(chain[0].c4.hasPrefix("c4"), "官方 C4ID 以 c4 开头")
 
         // chain 文件本身落在 ascmhl/ 下且根元素正确。
         let chainURL = MHLHistory.folder(inRoot: root).appendingPathComponent("ascmhl_chain.xml")
@@ -122,17 +122,78 @@ final class MHLReportTests: XCTestCase {
                        root.resolvingSymlinksInPath().path)
     }
 
-    /// C4 = SHA-256(hex(SHA-256(data)))，与 chain 校验口径一致。
-    /// 期望值由 openssl 独立算出，锁定算法实现（不是只看长度）。
-    func testC4IsDoubleSHA256OfHexDigest() {
-        let data = Data("hello".utf8)
-        let c4 = MHLHistory.c4(of: data)
-        XCTAssertEqual(c4, "d7914fe546b684688bb95f4f888a92dfc680603a75f23eb823658031fff766d9")
-        // 空内容也必须给出稳定值（不能因为 baseAddress 为 nil 就崩）。
+    /// 官方 C4ID：SHA-512 → Base58 → 90 字符 c4 前缀。
+    /// 期望值由官方参考实现 ascmitc/mhl 的 C4.string_digest() 独立算出。
+    func testC4IsOfficialC4ID() {
+        let c4 = MHLHistory.c4(of: Data("hello".utf8))
+        XCTAssertEqual(c4, "c447Fm3BJZQ62765jMZJH4m28hrDM7Szbj9CUmj4F4gnvyDYXYz4WfnK2nYRhFvRgYEectEXYBYWLDpLo6XGNAfKdt")
         XCTAssertEqual(MHLHistory.c4(of: Data()),
-                       "cd372fb85148700fa88095e3492d3f9f5beb43e555e5ff26d95f5a6adc36f8e6")
-        XCTAssertEqual(c4, MHLHistory.c4(of: data), "同内容必须得到同一 C4")
+                       "c459dsjfscH38cYeXXYogktxf4Cd9ibshE3BHUo6a58hBXmRQdZrAkZzsWcbWtDg5oQstpDuni4Hirj75GEmTc1sFT")
+        XCTAssertEqual(c4.count, 90)
+        XCTAssertTrue(c4.hasPrefix("c4"))
+        XCTAssertEqual(c4, MHLHistory.c4(of: Data("hello".utf8)), "同内容必须得到同一 C4")
         XCTAssertNotEqual(c4, MHLHistory.c4(of: Data("hello2".utf8)))
+    }
+
+    /// 官方算法复算：sub/a.txt="a"、b.txt="b"，期望值由 ascmitc/mhl 的
+    /// DirectoryHashContext 规则用独立 Python 算出（见 test 注释），逐位锁定。
+    func testDirectoryHashMatchesOfficialAlgorithm() {
+        let result = MHLDirectoryHash.compute(
+            entries: [
+                (path: "sub/a.txt", hashValue: "0cc175b9c0f1b6a831c399e269772661"),
+                (path: "b.txt", hashValue: "92eb5ffee6ae2fec3ad71c777531578f"),
+            ],
+            algorithm: "md5"
+        )
+        let root = try? XCTUnwrap(result.root)
+        XCTAssertEqual(root?.content, "13b501bbb281dd3071ae94c67b35bc96")
+        XCTAssertEqual(root?.structure, "492788ca66e618f7b280ac2b463d3f12")
+        XCTAssertEqual(result.directories.map(\.path), ["sub"])
+        XCTAssertEqual(result.directories.first?.digest.content, "b6ff9a06b7e20bcb2858c5b8ff744aea")
+        XCTAssertEqual(result.directories.first?.digest.structure, "048f683510b398eb061b109744a5dcc2")
+
+        // 条目顺序变化不应影响结果（hash-of-hash-list 内部字典序排序）。
+        let shuffled = MHLDirectoryHash.compute(
+            entries: [
+                (path: "b.txt", hashValue: "92eb5ffee6ae2fec3ad71c777531578f"),
+                (path: "sub/a.txt", hashValue: "0cc175b9c0f1b6a831c399e269772661"),
+            ],
+            algorithm: "md5"
+        )
+        XCTAssertEqual(result.root?.content, shuffled.root?.content)
+        XCTAssertEqual(result.root?.structure, shuffled.root?.structure)
+    }
+
+    /// 官方 C4 目录哈希写入：content/structure 元素在 roothash 与 directoryhash 中都存在。
+    func testManifestContainsRootAndDirectoryHashes() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DitKitDirHashTest_\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+
+        let url = try MHLReport.write(
+            entries: [
+                .init(path: "sub/a.txt", size: 1, algorithm: "md5",
+                      hashValue: "0cc175b9c0f1b6a831c399e269772661"),
+            ],
+            process: "transfer", root: tmp, startedAt: Date(), finishedAt: Date()
+        )
+        let xml = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(xml.contains("<roothash>"))
+        XCTAssertTrue(xml.contains("<directoryhash>"))
+        XCTAssertTrue(xml.contains("<path>sub</path>"))
+        // XSD 要求的顺序：process → roothash，hashes 里 hash → directoryhash。
+        XCTAssertLessThan(xml.range(of: "<roothash>")!.lowerBound,
+                          xml.range(of: "<hashes>")!.lowerBound)
+        XCTAssertLessThan(xml.range(of: "<hash>")!.lowerBound,
+                          xml.range(of: "<directoryhash>")!.lowerBound)
+    }
+
+    /// manifest 文件名必须使用 UTC 并在秒后带 Z。
+    func testManifestNameUsesUTCSuffix() {
+        let date = Date(timeIntervalSince1970: 0) // 1970-01-01T00:00:00Z
+        let name = MHLHistory.manifestName(sequence: 1, rootName: "CARD", at: date)
+        XCTAssertTrue(name.hasSuffix("_1970-01-01_000000Z.mhl"), "命名必须是 UTC+Z: \(name)")
     }
 
     // MARK: - RenameMHL（in-place 流程，previousPath 记录原文件名）
@@ -242,7 +303,7 @@ final class MHLReportTests: XCTestCase {
         XCTAssertEqual(urls.count, 2)
         let mhl = try XCTUnwrap(urls.first { $0.pathExtension == "mhl" })
         let xml = try String(contentsOf: mhl, encoding: .utf8)
-        XCTAssertEqual(xml.components(separatedBy: "<hash ").count - 1, 1, "清单只含已完成项")
+        XCTAssertEqual(xml.components(separatedBy: "<hash>").count - 1, 1, "清单只含已完成项")
         XCTAssertTrue(xml.contains("20261110_120000_123.jpg"))
         XCTAssertFalse(xml.contains("20261110_120000_999.jpg"), "未处理项不应进清单")
         XCTAssertTrue(xml.contains("<previousPath>old1.jpg</previousPath>"))

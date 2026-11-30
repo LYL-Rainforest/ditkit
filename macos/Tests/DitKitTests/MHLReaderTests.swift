@@ -100,7 +100,7 @@ final class MHLReaderTests: XCTestCase {
         let legacyXML = """
         <?xml version="1.0" encoding="UTF-8"?>
         <hashlist version="2.0" xmlns="urn:ASC:MHL:v2.0">
-          <creatorinfo><creationdate>2026-01-01T00:00:00+08:00</creationdate><hostname>test</hostname><tool version="0.4.0">DitKit</tool></creatorinfo>
+          <creatorinfo><creationdate>2026-01-01T00:00:00+08:00</creationdate><hostname>test</hostname><tool version="0.4.1">DitKit</tool></creatorinfo>
           <processinfo><process>transfer</process></processinfo>
           <hashes>
             <hash action="original"><path size="\(size)">a.txt</path><xxh128>\(hash)</xxh128></hash>
@@ -161,7 +161,7 @@ final class MHLReaderTests: XCTestCase {
         let xml = """
         <?xml version="1.0" encoding="UTF-8"?>
         <hashlist version="2.0" xmlns="urn:ASC:MHL:v2.0">
-          <creatorinfo><creationdate>2026-01-01T00:00:00+08:00</creationdate><hostname>test</hostname><tool version="0.4.0">DitKit</tool></creatorinfo>
+          <creatorinfo><creationdate>2026-01-01T00:00:00+08:00</creationdate><hostname>test</hostname><tool version="0.4.1">DitKit</tool></creatorinfo>
           <processinfo><process>transfer</process></processinfo>
           <hashes>\(entriesXML)
           </hashes>
