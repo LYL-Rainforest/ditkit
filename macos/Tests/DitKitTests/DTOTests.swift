@@ -54,6 +54,11 @@ final class DTOTests: XCTestCase {
         XCTAssertEqual(r.messages.count, 1)
     }
 
+    func testDisksEndpointForceFlag() {
+        XCTAssertEqual(Endpoints.disks(), "/api/v1/disks")
+        XCTAssertEqual(Endpoints.disks(force: true), "/api/v1/disks?force=1")
+    }
+
     func testSmartEndpointKeepsQueryString() {
         let path = Endpoints.smart(device: "disk_abc")
         XCTAssertTrue(path.contains("device=disk_abc"))

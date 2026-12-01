@@ -13,7 +13,7 @@ import (
 	"github.com/LYL-Rainforest/ditkit/internal/smart"
 )
 
-const Version = "0.4.2"
+const Version = "0.4.3"
 
 // scanCacheTTL 磁盘列表变化很少，短时间内复用扫描结果，避免每次 SMART 请求都重复跑 smartctl --scan。
 const scanCacheTTL = 30 * time.Second
@@ -33,10 +33,10 @@ type Server struct {
 	unsupportedAt time.Time
 }
 
-// cachedScan 在 TTL 内复用磁盘列表；过期或首次调用才真正执行扫描。
-func (s *Server) cachedScan(ctx context.Context) ([]smart.Disk, error) {
+// cachedScan 在 TTL 内复用磁盘列表；过期、首次调用或 force 时才真正执行扫描。
+func (s *Server) cachedScan(ctx context.Context, force bool) ([]smart.Disk, error) {
 	s.scanMu.Lock()
-	if s.scanAt.After(time.Now().Add(-scanCacheTTL)) && s.scanDisks != nil {
+	if !force && s.scanAt.After(time.Now().Add(-scanCacheTTL)) && s.scanDisks != nil {
 		disks := s.scanDisks
 		s.scanMu.Unlock()
 		return disks, nil
@@ -56,9 +56,9 @@ func (s *Server) cachedScan(ctx context.Context) ([]smart.Disk, error) {
 
 // cachedUnsupported 与磁盘列表共用 TTL。失败时返回空列表即可：
 // 这是补充提示，不能让「不支持 SMART 的设备」影响正常列表。
-func (s *Server) cachedUnsupported(ctx context.Context) []smart.UnsupportedDisk {
+func (s *Server) cachedUnsupported(ctx context.Context, force bool) []smart.UnsupportedDisk {
 	s.unsupportedMu.Lock()
-	if s.unsupportedAt.After(time.Now().Add(-scanCacheTTL)) && s.unsupported != nil {
+	if !force && s.unsupportedAt.After(time.Now().Add(-scanCacheTTL)) && s.unsupported != nil {
 		disks := s.unsupported
 		s.unsupportedMu.Unlock()
 		return disks
@@ -119,7 +119,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDisks(w http.ResponseWriter, r *http.Request) {
-	disks, err := s.cachedScan(r.Context())
+	// 设备插拔后用户点「重新连接并刷新」必须立刻反映出来，不能等 30 秒 TTL。
+	force := r.URL.Query().Get("force") == "1"
+	disks, err := s.cachedScan(r.Context(), force)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "scan_failed", err.Error())
 		return
@@ -127,7 +129,7 @@ func (s *Server) handleDisks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"disks":             disks,
 		"count":             len(disks),
-		"unsupported_disks": s.cachedUnsupported(r.Context()),
+		"unsupported_disks": s.cachedUnsupported(r.Context(), force),
 	})
 }
 
@@ -139,7 +141,7 @@ func (s *Server) handleSmart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 从缓存的扫描白名单里按 ID 查找：既保留白名单校验（杜绝任意路径），又避免每次重复扫描。
-	disks, err := s.cachedScan(r.Context())
+	disks, err := s.cachedScan(r.Context(), false)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "scan_failed", err.Error())
 		return

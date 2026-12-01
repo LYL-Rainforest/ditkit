@@ -49,12 +49,21 @@ struct SMARTView: View {
                     }
                 }
                 if !state.unsupportedDisks.isEmpty {
-                    Section("检测到但不支持 SMART") {
+                    Section("不支持 SMART 的设备") {
                         ForEach(state.unsupportedDisks) { disk in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(disk.label)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "exclamationmark.triangle")
+                                        .font(.caption2)
+                                        .foregroundStyle(.orange)
+                                    Text(disk.label)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                    Spacer(minLength: 0)
+                                }
+                                Text(disk.name)
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
                                 Text(disk.reason)
                                     .font(.caption2)
                                     .foregroundStyle(.tertiary)
@@ -75,8 +84,8 @@ struct SMARTView: View {
                 if let error = state.errorMessage {
                     errorBanner(error)
                 }
-                if !state.unsupportedDisks.isEmpty {
-                    unsupportedCard
+                if let notice = state.noticeMessage {
+                    noticeBanner(notice)
                 }
                 if let report = state.report {
                     if !alerts.isEmpty { alertsCard(alerts) }
@@ -258,21 +267,15 @@ struct SMARTView: View {
         .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    private var unsupportedCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("检测到但硬件不支持 SMART 的磁盘", systemImage: "info.circle")
-                .font(.caption)
-                .fontWeight(.semibold)
-            ForEach(state.unsupportedDisks) { disk in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(disk.label) · \(disk.name)").font(.caption)
-                    Text(disk.reason).font(.caption2).foregroundStyle(.secondary)
-                }
-            }
+    private func noticeBanner(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "info.circle")
+            Text(message).frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .font(.caption)
+        .foregroundStyle(.secondary)
         .padding(12)
-        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var connectionColor: Color {

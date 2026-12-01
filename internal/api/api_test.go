@@ -1,11 +1,59 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/LYL-Rainforest/ditkit/internal/smart"
 )
+
+// 用户点「重新连接并刷新」时必须绕过 30 秒缓存，否则刚插拔的设备不会出现在列表里。
+func TestForceDisksRefreshesScanCache(t *testing.T) {
+	var scanCalls int
+	runner := func(_ context.Context, name string, _ ...string) ([]byte, error) {
+		if name == "diskutil" {
+			return []byte(""), nil // 没有外置盘
+		}
+		scanCalls++
+		return []byte(`{"devices":[]}`), nil
+	}
+	s := &Server{
+		Client:  smart.Client{Binary: "smartctl", Runner: runner},
+		Token:   "t",
+		Started: time.Now(),
+	}
+	h := s.Handler()
+	call := func(url string) {
+		t.Helper()
+		req := httptest.NewRequest("GET", url, nil)
+		req.Header.Set("Authorization", "Bearer t")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: got %d, body %s", url, rec.Code, rec.Body.String())
+		}
+	}
+
+	call("/api/v1/disks")
+	if scanCalls != 1 {
+		t.Fatalf("首次请求应扫描一次，got %d", scanCalls)
+	}
+	call("/api/v1/disks")
+	if scanCalls != 1 {
+		t.Fatalf("TTL 内应复用缓存，got %d", scanCalls)
+	}
+	call("/api/v1/disks?force=1")
+	if scanCalls != 2 {
+		t.Fatalf("force 必须重新扫描，got %d", scanCalls)
+	}
+	call("/api/v1/disks")
+	if scanCalls != 2 {
+		t.Fatalf("force 后应写入新缓存，got %d", scanCalls)
+	}
+}
 
 // 鉴权必须只接受完全一致的 Bearer 令牌；错误或缺失令牌一律 401。
 func TestAuthRejectsWrongToken(t *testing.T) {

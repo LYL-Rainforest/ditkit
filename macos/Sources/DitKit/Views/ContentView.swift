@@ -84,7 +84,7 @@ struct ContentView: View {
             if selection == .smart {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        Task { await state.connect() }
+                        Task { await state.connect(forceRefresh: true) }
                     } label: {
                         Label("重新连接并刷新", systemImage: "arrow.clockwise")
                     }

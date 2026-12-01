@@ -19,12 +19,14 @@ public final class AppState {
     public var selectedDiskID: String?
     public var report: ReportDTO?
     public var errorMessage: String?
+    /// 设备插拔等一次性提示，与错误分开显示，避免用红色错误样式展示正常事件。
+    public var noticeMessage: String?
 
     @ObservationIgnored private var client: APIClient?
 
     public init() {}
 
-    public func connect() async {
+    public func connect(forceRefresh: Bool = false) async {
         connection = .connecting
         statusMessage = "正在连接本机采集后端…"
         errorMessage = nil
@@ -38,7 +40,7 @@ public final class AppState {
             health = h
             connection = .connected
             statusMessage = "已连接 · 后端版本 \(h.version) · smartctl：\(h.smartctl)"
-            await refreshDisks()
+            await refreshDisks(force: forceRefresh)
         } catch {
             connection = .failed
             statusMessage = "连接失败"
@@ -46,21 +48,40 @@ public final class AppState {
         }
     }
 
-    public func refreshDisks() async {
+    public func refreshDisks(force: Bool = false) async {
         guard let client else { return }
         do {
-            let result: DisksResponse = try await client.request(Endpoints.disks)
+            let result: DisksResponse = try await client.request(Endpoints.disks(force: force))
+            let previousID = selectedDiskID
             disks = result.disks
             unsupportedDisks = result.unsupportedDisks
-            if selectedDiskID == nil || !result.disks.contains(where: { $0.id == selectedDiskID }) {
+
+            let selectedVanished = previousID != nil
+                && !result.disks.contains(where: { $0.id == previousID })
+            if selectedVanished {
+                // 旧盘已拔出：不再展示它的最后一次采样，避免误读成当前状态。
+                report = nil
+                selectedDiskID = result.disks.first?.id
+            } else if selectedDiskID == nil || !result.disks.contains(where: { $0.id == selectedDiskID }) {
                 selectedDiskID = result.disks.first?.id
             }
+
             if let id = selectedDiskID {
                 await selectDisk(id)
-            } else if !result.unsupportedDisks.isEmpty {
-                errorMessage = "检测到的 \(result.unsupportedDisks.count) 块磁盘硬件不支持 SMART，详见下方说明"
             } else {
-                errorMessage = "smartctl 未发现可读取 SMART 的磁盘"
+                report = nil
+                if !result.unsupportedDisks.isEmpty {
+                    errorMessage = "检测到的 \(result.unsupportedDisks.count) 块磁盘硬件不支持 SMART，详见下方说明"
+                } else {
+                    errorMessage = "smartctl 未发现可读取 SMART 的磁盘"
+                }
+            }
+
+            // 放在 selectDisk 之后：用户手动切换磁盘时会清掉提示，这里再按插拔结果设置。
+            if selectedVanished {
+                noticeMessage = selectedDiskID == nil
+                    ? "原选中的磁盘已移除，当前没有可读取 SMART 的磁盘"
+                    : "原选中的磁盘已移除，已切换到 \(result.disks.first?.label ?? "")"
             }
         } catch {
             errorMessage = "读取磁盘列表失败：\(error.localizedDescription)"
@@ -69,6 +90,7 @@ public final class AppState {
 
     public func selectDisk(_ id: String) async {
         selectedDiskID = id
+        noticeMessage = nil // 用户主动切换磁盘，插拔提示已完成使命
         guard let client else { return }
         do {
             let rep: ReportDTO = try await client.request(Endpoints.smart(device: id))
