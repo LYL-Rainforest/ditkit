@@ -15,6 +15,7 @@ public final class AppState {
     public var statusMessage: String = "尚未连接本机采集后端"
     public var health: HealthResponse?
     public var disks: [DiskDTO] = []
+    public var unsupportedDisks: [UnsupportedDiskDTO] = []
     public var selectedDiskID: String?
     public var report: ReportDTO?
     public var errorMessage: String?
@@ -50,11 +51,14 @@ public final class AppState {
         do {
             let result: DisksResponse = try await client.request(Endpoints.disks)
             disks = result.disks
+            unsupportedDisks = result.unsupportedDisks
             if selectedDiskID == nil || !result.disks.contains(where: { $0.id == selectedDiskID }) {
                 selectedDiskID = result.disks.first?.id
             }
             if let id = selectedDiskID {
                 await selectDisk(id)
+            } else if !result.unsupportedDisks.isEmpty {
+                errorMessage = "检测到的 \(result.unsupportedDisks.count) 块磁盘硬件不支持 SMART，详见下方说明"
             } else {
                 errorMessage = "smartctl 未发现可读取 SMART 的磁盘"
             }

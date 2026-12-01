@@ -17,6 +17,21 @@ final class DTOTests: XCTestCase {
         XCTAssertEqual(r.disks.first?.protocolName, "NVMe（高速固态硬盘接口）")
     }
 
+    /// 新后端带上不支持 SMART 的外置盘；旧后端没有该字段时必须按空数组解码。
+    func testDecodeDisksWithUnsupportedDisk() throws {
+        let json = #"""
+        {"disks":[],"count":0,"unsupported_disks":[{"id":"unsupported_abc","name":"/dev/disk6","label":"LYL-M2S05（Me SK hynix · USB · 476.94 GiB）","reason":"系统报告该设备不支持 SMART"}]}
+        """#
+        let r = try JSONDecoder().decode(DisksResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(r.unsupportedDisks.count, 1)
+        XCTAssertEqual(r.unsupportedDisks.first?.name, "/dev/disk6")
+        XCTAssertTrue(r.unsupportedDisks.first?.label.contains("LYL-M2S05") ?? false)
+
+        let legacy = #"{"disks":[],"count":0}"#
+        let old = try JSONDecoder().decode(DisksResponse.self, from: Data(legacy.utf8))
+        XCTAssertTrue(old.unsupportedDisks.isEmpty, "旧后端响应也应能解码")
+    }
+
     func testDecodeChineseReport() throws {
         let json = """
         {

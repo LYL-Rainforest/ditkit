@@ -13,7 +13,7 @@ import (
 	"github.com/LYL-Rainforest/ditkit/internal/smart"
 )
 
-const Version = "0.4.1"
+const Version = "0.4.2"
 
 // scanCacheTTL 磁盘列表变化很少，短时间内复用扫描结果，避免每次 SMART 请求都重复跑 smartctl --scan。
 const scanCacheTTL = 30 * time.Second
@@ -27,6 +27,10 @@ type Server struct {
 	scanMu    sync.Mutex
 	scanDisks []smart.Disk
 	scanAt    time.Time
+
+	unsupportedMu sync.Mutex
+	unsupported   []smart.UnsupportedDisk
+	unsupportedAt time.Time
 }
 
 // cachedScan 在 TTL 内复用磁盘列表；过期或首次调用才真正执行扫描。
@@ -48,6 +52,28 @@ func (s *Server) cachedScan(ctx context.Context) ([]smart.Disk, error) {
 	s.scanAt = time.Now()
 	s.scanMu.Unlock()
 	return disks, nil
+}
+
+// cachedUnsupported 与磁盘列表共用 TTL。失败时返回空列表即可：
+// 这是补充提示，不能让「不支持 SMART 的设备」影响正常列表。
+func (s *Server) cachedUnsupported(ctx context.Context) []smart.UnsupportedDisk {
+	s.unsupportedMu.Lock()
+	if s.unsupportedAt.After(time.Now().Add(-scanCacheTTL)) && s.unsupported != nil {
+		disks := s.unsupported
+		s.unsupportedMu.Unlock()
+		return disks
+	}
+	s.unsupportedMu.Unlock()
+
+	disks, err := s.Client.ScanUnsupported(ctx)
+	if err != nil {
+		return nil
+	}
+	s.unsupportedMu.Lock()
+	s.unsupported = disks
+	s.unsupportedAt = time.Now()
+	s.unsupportedMu.Unlock()
+	return disks
 }
 
 func (s *Server) Handler() http.Handler {
@@ -98,7 +124,11 @@ func (s *Server) handleDisks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "scan_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"disks": disks, "count": len(disks)})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"disks":             disks,
+		"count":             len(disks),
+		"unsupported_disks": s.cachedUnsupported(r.Context()),
+	})
 }
 
 // handleSmart 的 device 参数只能是扫描白名单中的 ID，不接受任意路径，杜绝命令注入。

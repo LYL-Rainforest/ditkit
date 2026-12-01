@@ -48,6 +48,22 @@ struct SMARTView: View {
                         )
                     }
                 }
+                if !state.unsupportedDisks.isEmpty {
+                    Section("检测到但不支持 SMART") {
+                        ForEach(state.unsupportedDisks) { disk in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(disk.label)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                                Text(disk.reason)
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.vertical, 3)
+                        }
+                    }
+                }
             }
             .listStyle(.sidebar)
         }
@@ -58,6 +74,9 @@ struct SMARTView: View {
             VStack(alignment: .leading, spacing: 18) {
                 if let error = state.errorMessage {
                     errorBanner(error)
+                }
+                if !state.unsupportedDisks.isEmpty {
+                    unsupportedCard
                 }
                 if let report = state.report {
                     if !alerts.isEmpty { alertsCard(alerts) }
@@ -237,6 +256,23 @@ struct SMARTView: View {
         .foregroundStyle(.red)
         .padding(12)
         .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var unsupportedCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("检测到但硬件不支持 SMART 的磁盘", systemImage: "info.circle")
+                .font(.caption)
+                .fontWeight(.semibold)
+            ForEach(state.unsupportedDisks) { disk in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(disk.label) · \(disk.name)").font(.caption)
+                    Text(disk.reason).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var connectionColor: Color {

@@ -69,6 +69,16 @@ public struct LargeDirectoryEntry: Sendable, Equatable, Identifiable {
 
 /// 只读的卷容量枚举与目录占用扫描；不执行任何外部命令、不需要 root。
 public enum DiskSpaceScanner {
+    /// 选择实际可用的剩余字节数。
+    ///
+    /// `volumeAvailableCapacityForImportantUsage` 在 exFAT / FAT32 等文件系统上会返回
+    /// **0 而不是 nil**（系统的"重要用途"统计不适用于这些卷）。此时必须退回普通可用
+    /// 容量，否则会被误判成「磁盘已满」，连文件传输的空间预检也会一并误拦。
+    public static func effectiveFreeBytes(importantUsage: Int64?, ordinary: Int64) -> Int64 {
+        if let importantUsage, importantUsage > 0 { return importantUsage }
+        return ordinary
+    }
+
     /// 当前所有已挂载卷（跳过隐藏卷）。
     public static func volumes() -> [VolumeInfo] {
         let urls = FileManager.default.mountedVolumeURLs(
@@ -82,8 +92,10 @@ public enum DiskSpaceScanner {
             ])
             let total = Int64(values?.volumeTotalCapacity ?? 0)
             // 重要用途可用空间更贴近用户实际可写容量；不支持时退回普通可用容量。
-            let free = values?.volumeAvailableCapacityForImportantUsage
-                ?? Int64(values?.volumeAvailableCapacity ?? 0)
+            let free = effectiveFreeBytes(
+                importantUsage: values?.volumeAvailableCapacityForImportantUsage,
+                ordinary: Int64(values?.volumeAvailableCapacity ?? 0)
+            )
             return VolumeInfo(
                 url: url,
                 name: values?.volumeName ?? url.lastPathComponent,
@@ -112,8 +124,10 @@ public enum DiskSpaceScanner {
         let values = try? probe.resourceValues(forKeys: [
             .volumeAvailableCapacityKey, .volumeAvailableCapacityForImportantUsageKey
         ])
-        return values?.volumeAvailableCapacityForImportantUsage
-            ?? Int64(values?.volumeAvailableCapacity ?? 0)
+        return effectiveFreeBytes(
+            importantUsage: values?.volumeAvailableCapacityForImportantUsage,
+            ordinary: Int64(values?.volumeAvailableCapacity ?? 0)
+        )
     }
 
     /// 只读取目录的直接子项——**不递归**，所以在大卷上也是秒级。

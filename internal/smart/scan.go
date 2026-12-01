@@ -67,10 +67,7 @@ func isExecutable(path string) bool {
 }
 
 func (c Client) run(ctx context.Context, args ...string) ([]byte, error) {
-	if c.Runner != nil {
-		return c.Runner(ctx, c.Binary, args...)
-	}
-	return exec.CommandContext(ctx, c.Binary, args...).Output()
+	return c.runCommand(ctx, c.Binary, args...)
 }
 
 // Scan 列出 smartctl 可访问的设备，返回带稳定 ID 的白名单。

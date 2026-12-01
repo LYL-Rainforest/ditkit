@@ -91,6 +91,29 @@ final class DiskSpaceTests: XCTestCase {
         XCTAssertEqual(top.map(\.name), ["dir5", "dir4", "dir3", "dir2"], "顶层截断前 4")
     }
 
+    /// exFAT 上 importantUsage 返回 0 而不是 nil，必须退回普通可用容量。
+    /// 这是「外置盘剩余空间显示 0」的根因，也影响传输空间预检。
+    func testEffectiveFreeBytesFallsBackWhenImportantUsageIsZero() {
+        XCTAssertEqual(
+            DiskSpaceScanner.effectiveFreeBytes(importantUsage: 0, ordinary: 278_205_562_880),
+            278_205_562_880
+        )
+        XCTAssertEqual(
+            DiskSpaceScanner.effectiveFreeBytes(importantUsage: nil, ordinary: 42),
+            42
+        )
+        XCTAssertEqual(
+            DiskSpaceScanner.effectiveFreeBytes(importantUsage: 100, ordinary: 42),
+            100,
+            "重要用途可用空间有值时优先采用"
+        )
+        XCTAssertEqual(
+            DiskSpaceScanner.effectiveFreeBytes(importantUsage: -1, ordinary: 42),
+            42,
+            "负值同样是无效读数"
+        )
+    }
+
     func testChildrenAndRecursiveSizeRespectCancellation() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("DitKitTreeCancel_\(UUID().uuidString)")

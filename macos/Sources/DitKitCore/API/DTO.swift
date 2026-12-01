@@ -27,9 +27,31 @@ public struct HealthResponse: Codable, Sendable {
     }
 }
 
+/// 系统识别到、但硬件不提供 SMART 的外置盘（如 USB 桥接不支持透传的移动盘）。
+public struct UnsupportedDiskDTO: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let name: String
+    public let label: String
+    public let reason: String
+}
+
 public struct DisksResponse: Codable, Sendable {
     public let disks: [DiskDTO]
     public let count: Int
+    public let unsupportedDisks: [UnsupportedDiskDTO]
+
+    private enum CodingKeys: String, CodingKey {
+        case disks, count
+        case unsupportedDisks = "unsupported_disks"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        disks = try container.decode([DiskDTO].self, forKey: .disks)
+        count = try container.decodeIfPresent(Int.self, forKey: .count) ?? disks.count
+        // 旧版本后端没有这个字段，缺了就当没有，不影响原有功能。
+        unsupportedDisks = try container.decodeIfPresent([UnsupportedDiskDTO].self, forKey: .unsupportedDisks) ?? []
+    }
 }
 
 public struct RowDTO: Codable, Sendable, Identifiable {
