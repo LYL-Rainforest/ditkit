@@ -16,6 +16,10 @@ struct DiskSpaceView: View {
     @State private var content = VolumeContentStore()
     @State private var analysisExpanded = true
     @State private var contentMode: ContentMode = .largest
+    /// 分栏视图中从左到右已点开的目录链；第 0 列固定为卷根。
+    @State private var columnPath: [DiskEntry] = []
+    /// 当前高亮的条目（目录或文件）。
+    @State private var selectedEntryID: String?
 
     private var selected: VolumeInfo? { volumes.first { $0.id == selectedID } }
 
@@ -25,9 +29,10 @@ struct DiskSpaceView: View {
             volumeList
             treePane
             // 折叠时只占一行标题；展开时给足下限、按窗口高度弹性增长。
+            // 目录区优先占用高度，内容分析区下限收小，保证每列能看到更多行。
             analysisPane
-                .frame(minHeight: analysisExpanded ? 210 : 52,
-                       idealHeight: analysisExpanded ? 300 : 52,
+                .frame(minHeight: analysisExpanded ? 150 : 52,
+                       idealHeight: analysisExpanded ? 210 : 52,
                        maxHeight: analysisExpanded ? .infinity : 52)
         }
         .padding(20)
@@ -36,6 +41,8 @@ struct DiskSpaceView: View {
         .task { await refresh() }
         .onChange(of: selectedID) { _, newID in
             content.reset()
+            columnPath = []
+            selectedEntryID = nil
             guard let volume = volumes.first(where: { $0.id == newID }) else { return }
             Task { await tree.load(volume: volume) }
         }
@@ -51,7 +58,7 @@ struct DiskSpaceView: View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("磁盘空间").font(.headline)
-                Text("只读枚举所有已挂载卷；目录按占用大小降序排列，顶层显示最大的 4 项，展开子目录可继续钻取；右键可在 Finder 中显示或复制路径。内容分析一次整卷遍历，同时给出七类占比与大文件排行。")
+                Text("只读枚举所有已挂载卷；目录占用沿用访达式分栏，点击目录在右侧展开下一列，按占用大小降序排列，顶层全部显示；右键可在 Finder 中显示或复制路径。内容分析一次整卷遍历，同时给出七类占比与大文件排行。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -151,27 +158,89 @@ struct DiskSpaceView: View {
                     .font(.caption2).foregroundStyle(.tertiary)
             }
 
-            ScrollView {
-                LazyVStack(spacing: 2) {
-                    if let root = tree.rootURL, let roots = tree.nodes[root.path] {
-                        ForEach(roots) { entry in
-                            DiskTreeNodeView(entry: entry, tree: tree)
-                        }
-                    } else if tree.isReadingRoot {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("正在读取顶层…").font(.caption).foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
+            // 访达式分栏：每列一个目录，点目录在右侧追加下一列，可横向滚动。
+            ScrollView(.horizontal) {
+                HStack(alignment: .top, spacing: 0) {
+                    // 第 0 列固定为卷根的顶层；随后是 columnPath 中逐级点开的目录。
+                    columnView(entries: tree.rootURL.flatMap { tree.nodes[$0.path] },
+                               title: selected?.name ?? "卷",
+                               column: -1)
+                    ForEach(Array(columnPath.enumerated()), id: \.element.id) { index, entry in
+                        Divider().frame(maxHeight: .infinity)
+                        columnView(entries: tree.nodes[entry.path],
+                                   title: entry.name,
+                                   column: index)
                     }
                 }
                 .padding(6)
+                .frame(minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
             }
             .frame(maxHeight: .infinity)
             .background(Color.secondary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
         }
-        .frame(maxWidth: .infinity, minHeight: 130, maxHeight: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 220, maxHeight: .infinity, alignment: .leading)
+    }
+
+    /// 单独一列：列头固定显示目录名，列内条目可点击、可右键。
+    private func columnView(entries: [DiskEntry]?, title: String,
+                            column: Int) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "folder.fill").font(.caption).foregroundStyle(Color.accentColor)
+                Text(title).font(.caption.weight(.semibold)).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Color.secondary.opacity(0.10))
+            Divider()
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    if let entries {
+                        if entries.isEmpty {
+                            Text("此目录为空").font(.caption2).foregroundStyle(.tertiary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(8)
+                        } else {
+                            ForEach(entries) { entry in
+                                DiskColumnRow(entry: entry,
+                                              selected: selectedEntryID == entry.path) {
+                                    selectEntry(entry, column: column)
+                                }
+                            }
+                        }
+                    } else if column < 0 && tree.isReadingRoot {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在读取顶层…").font(.caption).foregroundStyle(.secondary)
+                        }
+                        .padding(8)
+                    } else {
+                        // 顶层或子目录尚未统计完成：提示进度，完成后自动填充该列。
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(tree.isMeasuring ? "正在统计占用…" : "准备统计…")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .padding(8)
+                    }
+                }
+                .padding(4)
+            }
+        }
+        .frame(width: 240)
+        .frame(maxHeight: .infinity)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .overlay(Rectangle().stroke(Color.secondary.opacity(0.12), lineWidth: 0.5))
+    }
+
+    /// 点击某列条目：文件只高亮；目录高亮并在右侧追加/截断分栏。
+    private func selectEntry(_ entry: DiskEntry, column: Int) {
+        selectedEntryID = entry.path
+        guard entry.isDirectory else { return }
+        // 截断到所点列之后，换上新的目录链（回到上级重新选时会丢弃旧的下游列）。
+        columnPath = Array(columnPath.prefix(max(0, column + 1))) + [entry]
+        Task { await tree.expand(entry) }
     }
 
     // MARK: 内容分析（全盘大文件与类型分布）
@@ -415,6 +484,8 @@ struct DiskSpaceView: View {
 
     private func refresh() async {
         content.reset()
+        columnPath = []
+        selectedEntryID = nil
         let found = await Task.detached(priority: .utility) {
             DiskSpaceScanner.volumes()
         }.value
@@ -428,63 +499,47 @@ struct DiskSpaceView: View {
     }
 }
 
-/// 树中一个节点：目录可展开，右键提供 Finder 定位与复制路径。
-private struct DiskTreeNodeView: View {
+/// 分栏中的一行：目录右侧带箭头表示可继续展开，右键提供 Finder 定位与复制路径。
+private struct DiskColumnRow: View {
     let entry: DiskEntry
-    let tree: DiskTreeStore
-    @State private var expanded = false
-
-    private var childEntries: [DiskEntry]? {
-        guard entry.isDirectory else { return nil }
-        return tree.nodes[entry.path]
-    }
+    let selected: Bool
+    let onSelect: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                if entry.isDirectory {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 14)
-                } else {
-                    Spacer(minLength: 20).frame(width: 14)
-                }
-                Image(systemName: entry.isDirectory ? "folder.fill" : "doc.fill")
-                    .foregroundStyle(entry.isDirectory ? Color.accentColor : .secondary)
-                    .font(.caption)
-                Text(entry.name)
-                    .font(.system(size: 12.5))
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                sizeLabel
+        HStack(spacing: 6) {
+            Image(systemName: entry.isDirectory ? "folder.fill" : "doc.fill")
+                .foregroundStyle(entry.isDirectory ? Color.accentColor : .secondary)
+                .font(.caption)
+            Text(entry.name)
+                .font(.system(size: 12.5))
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            sizeLabel
+            // 箭头放在占用大小的右边，与访达列视图一致（只在目录上出现）。
+            if entry.isDirectory {
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 12, alignment: .trailing)
+            } else {
+                Spacer(minLength: 12).frame(width: 12)
             }
-            .contentShape(Rectangle())
-            .padding(.vertical, 5)
-            .padding(.horizontal, 8)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-            .onTapGesture {
-                if entry.isDirectory { expanded.toggle() }
+        }
+        .contentShape(Rectangle())
+        .padding(.vertical, 6)
+        .padding(.horizontal, 8)
+        .background(
+            selected ? Color.accentColor.opacity(0.16) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 6)
+        )
+        .onTapGesture { onSelect() }
+        .contextMenu {
+            Button("在 Finder 中显示") {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: entry.path)])
             }
-            .contextMenu {
-                Button("在 Finder 中显示") {
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: entry.path)])
-                }
-                Button("复制完整路径") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(entry.path, forType: .string)
-                }
-            }
-            .onChange(of: expanded) { _, isOpen in
-                guard isOpen else { return }
-                Task { await tree.expand(entry) }
-            }
-
-            if expanded, let children = childEntries {
-                ForEach(children) { child in
-                    DiskTreeNodeView(entry: child, tree: tree)
-                        .padding(.leading, 18)
-                }
+            Button("复制完整路径") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(entry.path, forType: .string)
             }
         }
     }
@@ -494,10 +549,10 @@ private struct DiskTreeNodeView: View {
         if let size = entry.size {
             Text(IOFormat.capacity(size))
                 .font(.caption).foregroundStyle(.secondary)
-                .frame(width: 90, alignment: .trailing)
+                .frame(width: 76, alignment: .trailing)
         } else {
             Text("—").font(.caption).foregroundStyle(.tertiary)
-                .frame(width: 90, alignment: .trailing)
+                .frame(width: 76, alignment: .trailing)
         }
     }
 }

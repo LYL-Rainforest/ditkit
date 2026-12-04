@@ -3,15 +3,12 @@ import Observation
 
 /// 磁盘空间页的目录树状态。
 ///
-/// 加载卷时只读顶层、秒级返回；随后在后台把顶层按占用大小排好、只保留前 4 项再显示。
+/// 加载卷时只读顶层、秒级返回；随后在后台把顶层按占用大小排好，全部显示。
 /// 展开子目录时同样按大小排好（全部显示）。每层都是「统计完再排」，不会边算边跳。
 /// 切换卷或停止时用 generation + 任务取消丢弃过期结果。
 @MainActor
 @Observable
 public final class DiskTreeStore {
-    /// 顶层保留的项目数。
-    public static let topLimit = 4
-
     public var rootURL: URL?
     /// 父目录路径 → 已按占用大小降序排好的直接子项。
     public var nodes: [String: [DiskEntry]] = [:]
@@ -26,7 +23,7 @@ public final class DiskTreeStore {
 
     public init() {}
 
-    /// 切换卷：秒级读顶层，再按占用大小排好取前 4 显示。
+    /// 切换卷：秒级读顶层，再按占用大小排好全部显示。
     public func load(volume: VolumeInfo) async {
         stop()
         generation += 1
@@ -47,7 +44,7 @@ public final class DiskTreeStore {
             status = "没有可读取的顶层项目"
             return
         }
-        await rank(levelAt: root, items: kids, limit: Self.topLimit, gen: gen,
+        await rank(levelAt: root, items: kids, limit: nil, gen: gen,
                    label: "正在统计顶层占用")
     }
 
@@ -108,7 +105,7 @@ public final class DiskTreeStore {
         if path == rootURL?.path {
             status = entries.isEmpty
                 ? "没有可统计的顶层项目"
-                : "已按占用大小列出前 \(entries.count) 项"
+                : "已按占用大小列出全部 \(entries.count) 项"
         } else {
             status = "已按占用大小排列该目录的子项"
         }
